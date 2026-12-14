@@ -142,8 +142,8 @@ const faqData = [
     a: "Absolutely. All videos generated with Creafy are fully licensed for commercial use, including paid advertising on any platform.",
   },
   {
-    q: "Can I cancel anytime or get a refund?",
-    a: "Yes, you can cancel your subscription at any time with no questions asked. If you're not satisfied within the first 7 days, we'll give you a full refund.",
+    q: "Can I get a refund?",
+    a: "If you're not satisfied within the first 7 days, we'll give you a full refund.",
   },
   {
     q: "Can AI hold my product?",
@@ -213,8 +213,8 @@ export default function PricingPage() {
             <div className="px-8 pt-7 pb-5 md:pt-4 md:pb-3 text-center border-b border-gray-200">
               <div className="flex items-end justify-center gap-1.5">
                 <span className="text-[18px] text-[#aaa] line-through mb-1.5">$69</span>
-                <span className="text-[40px] md:text-[56px] font-extrabold text-[#1a1a1a] leading-none">$39</span>
-                <span className="text-[18px] text-[#999] font-medium mb-1">/mo</span>
+                <span className="text-[40px] md:text-[56px] font-extrabold text-[#1a1a1a] leading-none">$29</span>
+                <span className="text-[18px] text-[#999] font-medium mb-1">one-time</span>
               </div>
             </div>
 
@@ -238,7 +238,7 @@ export default function PricingPage() {
               </ul>
 
               {/* CTA */}
-              <a href="https://buy.stripe.com/7sYaEY5oCgoG1c5eqtes000" className="inline-flex items-center gap-2 btn-dark w-full justify-center mt-6 md:mt-4 text-[16px] py-4 md:py-3">
+              <a href="https://buy.stripe.com/5kQ9AUaIWb4m3kdfuxes002" className="inline-flex items-center gap-2 btn-dark w-full justify-center mt-6 md:mt-4 text-[16px] py-4 md:py-3">
                 <SparkleIcon className="w-4 h-4" />
                 Create your first ad
               </a>
