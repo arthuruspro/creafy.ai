@@ -16,20 +16,22 @@ import { NextRequest, NextResponse } from "next/server";
 
   Env vars:
   - STRIPE_SECRET_KEY
-  - STRIPE_PRICE_ID ($29 one-time). Legacy trial/monthly ids are ignored.
+  - STRIPE_PRICE_ID ($29/month). Legacy trial, monthly, and one-time ids are ignored.
 */
 
 const STRIPE_SECRET_KEY = (process.env.STRIPE_SECRET_KEY || "").trim();
-const ONETIME_PRICE_ID = "price_1Umfx1INXbaHuzvboPEQOvF5";
+// PRICE_PLACEHOLDER is not a Stripe price. Replace with the $29/month price id.
+const NEW_PRICE_ID = "PRICE_PLACEHOLDER";
 const LEGACY_PRICE_IDS = new Set([
   "price_1TEBvOINXbaHuzvbZNH6DUCB",
   "price_1TB5IiINXbaHuzvb5n2ABPv6",
+  "price_1Umfx1INXbaHuzvboPEQOvF5",
 ]);
 
 function checkoutPriceId() {
   const fromEnv = (process.env.STRIPE_PRICE_ID || "").trim();
   if (fromEnv && !LEGACY_PRICE_IDS.has(fromEnv)) return fromEnv;
-  return ONETIME_PRICE_ID;
+  return NEW_PRICE_ID;
 }
 
 export async function POST(req: NextRequest) {
@@ -54,15 +56,14 @@ export async function POST(req: NextRequest) {
       if (json.fbclid) fbclid = String(json.fbclid);
     } catch {}
 
-    // $29 one-time. customer_creation keeps a Customer so the webhook can store stripe_customer_id.
+    // $29/month, no trial. Subscription mode creates the Customer itself.
     const bodyParts = [
-      "mode=payment",
+      "mode=subscription",
       `line_items[0][price]=${checkoutPriceId()}`,
       "line_items[0][quantity]=1",
       "success_url=" + encodeURIComponent("https://app.creafy.ai?checkout=success&session_id={CHECKOUT_SESSION_ID}"),
       "cancel_url=" + encodeURIComponent("https://creafy.ai/pricing"),
       "allow_promotion_codes=true",
-      "customer_creation=always",
     ];
 
     // Add UTM params as metadata on the Checkout Session
