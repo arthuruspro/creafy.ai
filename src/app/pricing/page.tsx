@@ -30,7 +30,7 @@ const ChevronDown = ({ className = "" }: { className?: string }) => (
 
 let activeVideoId: string | null = null;
 
-function PricingVideoCard({ src, id }: { src: string; id: string }) {
+function PricingVideoCard({ src, id, priority = false }: { src: string; id: string; priority?: boolean }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [muted, setMuted] = useState(true);
 
@@ -73,6 +73,7 @@ function PricingVideoCard({ src, id }: { src: string; id: string }) {
         loop
         muted
         playsInline
+        preload={priority ? "auto" : "none"}
         className="absolute inset-0 w-full h-full object-cover"
         style={{ pointerEvents: "none" }}
       />
@@ -112,7 +113,7 @@ function VideoShowcase() {
       <div className="mb-4 overflow-hidden">
         <div className="flex gap-4 animate-scroll-left-slow" style={{ width: "max-content" }}>
           {[...row1Videos, ...row1Videos].map((src, i) => (
-            <PricingVideoCard key={`r1-${i}`} src={src} id={`r1-${i}`} />
+            <PricingVideoCard key={`r1-${i}`} src={src} id={`r1-${i}`} priority={true} />
           ))}
         </div>
       </div>
@@ -142,8 +143,8 @@ const faqData = [
     a: "Absolutely. All videos generated with Creafy are fully licensed for commercial use, including paid advertising on any platform.",
   },
   {
-    q: "Can I cancel anytime or get a refund?",
-    a: "Yes, you can cancel your subscription at any time with no questions asked. If you're not satisfied within the first 7 days, we'll give you a full refund.",
+    q: "Can I get a refund?",
+    a: "If you're not satisfied within the first 7 days, we'll give you a full refund.",
   },
   {
     q: "Can AI hold my product?",
@@ -176,13 +177,13 @@ function FAQItem({ q, a }: { q: string; a: string }) {
 
 function TopNav() {
   return (
-    <nav className="pt-4 pb-3 md:pt-3 md:pb-2 bg-[#F6F6F8]">
+    <nav className="pt-6 pb-4 bg-[#F6F6F8]">
       <div className="container-main flex items-center justify-between">
         <a href="/" className="flex items-center gap-2 text-[22px] font-extrabold text-[#1a1a1a] tracking-tight no-underline">
           <span className="w-9 h-9 bg-[#1a1a1a] rounded-lg flex items-center justify-center text-white text-[20px] font-extrabold">C</span>
           creafy
         </a>
-        <span className="text-[14px] font-medium text-[#555] hover:text-[#1a1a1a] transition-colors cursor-pointer">Log in</span>
+        <a href="https://app.creafy.ai" className="text-[14px] font-medium text-[#555] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Log in</a>
       </div>
     </nav>
   );
@@ -193,19 +194,88 @@ function TopNav() {
    ═══════════════════════════════════════════ */
 
 export default function PricingPage() {
+  const [checkoutLoading, setCheckoutLoading] = useState(false);
+
+  // Reseta loading quando usuario volta pra pagina (ex: voltou do Stripe)
+  useEffect(() => {
+    const reset = () => setCheckoutLoading(false);
+    window.addEventListener("pageshow", reset);
+    return () => window.removeEventListener("pageshow", reset);
+  }, []);
+
+  const handleCheckout = async () => {
+    const eventId = `ic_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+    // Get fbp and fbc cookies
+    const getCookie = (name: string) => {
+      const match = document.cookie.match(new RegExp("(^| )" + name + "=([^;]+)"));
+      return match ? match[2] : undefined;
+    };
+    const fbp = getCookie("_fbp");
+    const fbc = getCookie("_fbc");
+
+    // 1) Browser pixel — InitiateCheckout with event_id for dedup
+    if (typeof window !== "undefined" && (window as any).fbq) {
+      (window as any).fbq("track", "InitiateCheckout", {}, { eventID: eventId });
+    }
+
+    // 2) Server CAPI — same event_id for dedup
+    fetch("/api/initiate-checkout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event_id: eventId, fbp, fbc }),
+      keepalive: true,
+    }).catch(() => {});
+
+    // 3) Collect UTM params from sessionStorage
+    const utmData: Record<string, string> = {};
+    try {
+      ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"].forEach((k) => {
+        const v = sessionStorage.getItem("creafy_" + k);
+        if (v) utmData[k] = v;
+      });
+    } catch {}
+
+    // 4) Cria Checkout Session e redireciona pro Stripe
+    //    Inclui UTMs + fbc/fbp pra atribuição correta no Facebook CAPI Purchase
+    setCheckoutLoading(true);
+    try {
+      const checkoutBody: Record<string, any> = {};
+      if (Object.keys(utmData).length > 0) checkoutBody.utm = utmData;
+      if (fbc) checkoutBody.fbc = fbc;
+      if (fbp) checkoutBody.fbp = fbp;
+      // Captura fbclid da URL se disponível
+      const fbclid = new URLSearchParams(window.location.search).get("fbclid");
+      if (fbclid) checkoutBody.fbclid = fbclid;
+
+      const res = await fetch("/api/create-checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(checkoutBody),
+      });
+      const data = await res.json();
+      if (data.url) {
+        window.location.href = data.url;
+      } else {
+        // Fallback pro Payment Link se API falhar
+        window.location.href = "https://buy.stripe.com/5kQ9AUaIWb4m3kdfuxes002";
+      }
+    } catch (e) {
+      // Fallback pro Payment Link se API falhar
+      window.location.href = "https://buy.stripe.com/5kQ9AUaIWb4m3kdfuxes002";
+    }
+  };
+
   return (
     <main>
       <TopNav />
 
       {/* Hero — Simple Pricing */}
-      <section className="pt-6 md:pt-4 pb-8 bg-[#F6F6F8]">
+      <section className="pt-6 md:pt-4 pb-4 bg-[#F6F6F8]">
         <div className="container-main text-center">
-          <h1 className="text-[32px] md:text-[44px] font-extrabold text-[#1a1a1a] leading-[1.1] mb-3 md:mb-2 tracking-tight">
-            Simple pricing
+          <h1 className="text-[32px] md:text-[44px] font-extrabold text-[#1a1a1a] leading-[1.1] mb-5 md:mb-3 tracking-tight">
+            Creafy Pro
           </h1>
-          <p className="text-[16px] md:text-[18px] text-[#888] mb-8 md:mb-4">
-            One plan. Everything included.
-          </p>
 
           {/* Pricing Card */}
           <div className="max-w-xs mx-auto bg-white rounded-3xl shadow-lg border border-gray-100 overflow-hidden">
@@ -213,8 +283,8 @@ export default function PricingPage() {
             <div className="px-8 pt-7 pb-5 md:pt-4 md:pb-3 text-center border-b border-gray-200">
               <div className="flex items-end justify-center gap-1.5">
                 <span className="text-[18px] text-[#aaa] line-through mb-1.5">$69</span>
-                <span className="text-[40px] md:text-[56px] font-extrabold text-[#1a1a1a] leading-none">$39</span>
-                <span className="text-[18px] text-[#999] font-medium mb-1">/mo</span>
+                <span className="text-[40px] md:text-[56px] font-extrabold text-[#1a1a1a] leading-none">$29</span>
+                <span className="text-[18px] text-[#999] font-medium mb-1">one-time</span>
               </div>
             </div>
 
@@ -222,12 +292,11 @@ export default function PricingPage() {
             <div className="px-8 py-6 md:py-4">
               <ul className="space-y-3.5 md:space-y-2.5 text-left">
                 {[
-                  "20 video ads per month",
+                  "20 videos per month",
                   "Delivered in 2 minutes",
-                  "Up to 120 second videos",
-                  "300+ realistic AI actors",
+                  "1000+ AI actors & voices",
                   "Create your own actor",
-                  "No watermark",
+                  "Face & body swap",
                   "35+ languages available",
                 ].map((feat, i) => (
                   <li key={i} className="flex items-center gap-3">
@@ -238,10 +307,16 @@ export default function PricingPage() {
               </ul>
 
               {/* CTA */}
-              <a href="https://buy.stripe.com/7sYaEY5oCgoG1c5eqtes000" className="inline-flex items-center gap-2 btn-dark w-full justify-center mt-6 md:mt-4 text-[16px] py-4 md:py-3">
-                <SparkleIcon className="w-4 h-4" />
-                Create your first ad
-              </a>
+              <button onClick={handleCheckout} disabled={checkoutLoading} className="inline-flex items-center gap-2 btn-dark w-full justify-center mt-6 md:mt-4 text-[16px] py-4 md:py-3 cursor-pointer disabled:opacity-60 disabled:cursor-wait">
+                {checkoutLoading ? (
+                  <>Loading...</>
+                ) : (
+                  <>
+                    <SparkleIcon className="w-4 h-4" />
+                    Start for $29
+                  </>
+                )}
+              </button>
               <p className="mt-3 text-[12px] text-[#999] text-center">Extra videos at $1.90 each</p>
             </div>
           </div>
@@ -257,12 +332,13 @@ export default function PricingPage() {
           <h2 className="text-[26px] md:text-[32px] font-bold text-[#1a1a1a] mb-8">
             Trusted by 300+ brands making <span className="text-[#5C7DEE]">$100M+</span> in sales
           </h2>
+          <img
+            src="/empresas.webp"
+            alt="Trusted brands"
+            loading="lazy"
+            className="w-full md:w-3/5 mx-auto h-auto"
+          />
         </div>
-        <img
-          src="/empresas.png"
-          alt="Trusted brands"
-          className="w-full md:w-3/5 md:mx-auto h-auto"
-        />
       </section>
 
       {/* FAQ */}
@@ -280,12 +356,12 @@ export default function PricingPage() {
       </section>
 
       {/* Footer */}
-      <footer className="py-12 bg-[#1a1a1a]">
+      <footer className="py-12 bg-[#F5F5F7]">
         <div className="container-main">
           <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-10 md:gap-0">
             <div>
-              <span className="flex items-center gap-2 text-[20px] font-extrabold text-white tracking-tight mb-3">
-                <span className="w-8 h-8 bg-white rounded-lg flex items-center justify-center text-[#1a1a1a] text-[18px] font-extrabold">C</span>
+              <span className="flex items-center gap-2 text-[20px] font-extrabold text-[#1a1a1a] tracking-tight mb-3">
+                <span className="w-8 h-8 bg-[#1a1a1a] rounded-lg flex items-center justify-center text-white text-[18px] font-extrabold">C</span>
                 creafy
               </span>
               <p className="text-[13px] text-[#888] max-w-[240px] leading-relaxed">
@@ -294,41 +370,45 @@ export default function PricingPage() {
             </div>
             <div className="flex gap-16">
               <div>
-                <h4 className="text-[13px] font-semibold text-white mb-3">Product</h4>
+                <h4 className="text-[13px] font-semibold text-[#1a1a1a] mb-3">Product</h4>
                 <ul className="space-y-2">
                   {["Features", "Pricing", "Examples", "Languages"].map((item) => (
                     <li key={item}>
-                      <span className="text-[13px] text-[#888] hover:text-white transition-colors cursor-pointer">{item}</span>
+                      {item === "Pricing" ? (
+                        <a href="/pricing" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">{item}</a>
+                      ) : (
+                        <span className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer">{item}</span>
+                      )}
                     </li>
                   ))}
                 </ul>
               </div>
               <div>
-                <h4 className="text-[13px] font-semibold text-white mb-3">Company</h4>
+                <h4 className="text-[13px] font-semibold text-[#1a1a1a] mb-3">Company</h4>
                 <ul className="space-y-2">
                   {["About", "Blog", "Contact", "Careers"].map((item) => (
                     <li key={item}>
-                      <span className="text-[13px] text-[#888] hover:text-white transition-colors cursor-pointer">{item}</span>
+                      <span className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer">{item}</span>
                     </li>
                   ))}
                 </ul>
               </div>
               <div>
-                <h4 className="text-[13px] font-semibold text-white mb-3">Legal</h4>
+                <h4 className="text-[13px] font-semibold text-[#1a1a1a] mb-3">Legal</h4>
                 <ul className="space-y-2">
                   {["Privacy", "Terms", "Refund Policy"].map((item) => (
                     <li key={item}>
-                      <span className="text-[13px] text-[#888] hover:text-white transition-colors cursor-pointer">{item}</span>
+                      <span className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer">{item}</span>
                     </li>
                   ))}
                 </ul>
               </div>
             </div>
           </div>
-          <div className="mt-10 pt-6 border-t border-[#333] flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-            <p className="text-[12px] text-[#666]">&copy; 2026 Creafy.ai. All rights reserved.</p>
+          <div className="mt-10 pt-6 border-t border-[#ddd] flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+            <p className="text-[12px] text-[#999]">&copy; 2026 Creafy.ai. All rights reserved.</p>
             <div className="flex items-center gap-4">
-              <span className="text-[12px] text-[#666] hover:text-white transition-colors cursor-pointer">support@creafy.ai</span>
+              <span className="text-[12px] text-[#999] hover:text-[#1a1a1a] transition-colors cursor-pointer">support@creafy.ai</span>
             </div>
           </div>
         </div>

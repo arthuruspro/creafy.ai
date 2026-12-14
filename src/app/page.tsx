@@ -1,313 +1,284 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useRef, useEffect, DragEvent } from "react";
 
 /* ═══════════════════════════════════════════
    ICONS
    ═══════════════════════════════════════════ */
 
-const SparkleIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
-  <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-    <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z" fill="currentColor" />
+const ProfileIcon = () => (
+  <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="#9A9AA8" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="8" r="4" />
+    <path d="M20 21a8 8 0 0 0-16 0" />
+  </svg>
+);
+
+const PlayIcon = () => (
+  <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="#9A9AA8" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <polygon points="6,3 20,12 6,21" fill="#9A9AA8" stroke="none" />
+  </svg>
+);
+
+const CloseIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2" strokeLinecap="round">
+    <path d="M18 6L6 18" />
+    <path d="M6 6l12 12" />
+  </svg>
+);
+
+const BigPlayIcon = () => (
+  <svg width="80" height="80" viewBox="0 0 24 24" fill="none">
+    <circle cx="12" cy="12" r="11" fill="rgba(0,0,0,0.6)" />
+    <polygon points="9.5,7 17.5,12 9.5,17" fill="white" />
   </svg>
 );
 
 /* ═══════════════════════════════════════════
-   VIDEO CARD (with mute/unmute toggle)
+   BUTTON PROGRESS — text + percentage inside the button
    ═══════════════════════════════════════════ */
 
-function VideoCard({ src, id }: { src: string; id: string }) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const [muted, setMuted] = useState(true);
+function ButtonProgress({ label, onDone }: { label: string; onDone: () => void }) {
+  const [pct, setPct] = useState(0);
 
   useEffect(() => {
-    const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail;
-      if (detail !== id && videoRef.current) {
-        videoRef.current.muted = true;
-        setMuted(true);
+    setPct(0);
+    const duration = 2800;
+    const interval = 30;
+    const totalSteps = duration / interval;
+    let current = 0;
+    const timer = setInterval(() => {
+      current++;
+      const val = Math.min(Math.round((current / totalSteps) * 100), 100);
+      setPct(val);
+      if (current >= totalSteps) {
+        clearInterval(timer);
+        setTimeout(onDone, 200);
       }
-    };
-    window.addEventListener("creafy-unmute", handler);
-    return () => window.removeEventListener("creafy-unmute", handler);
-  }, [id]);
-
-  const toggleMute = (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (videoRef.current) {
-      const newMuted = !muted;
-      if (!newMuted) {
-        window.dispatchEvent(new CustomEvent("creafy-unmute", { detail: id }));
-      }
-      videoRef.current.muted = newMuted;
-      setMuted(newMuted);
-    }
-  };
+    }, interval);
+    return () => clearInterval(timer);
+  }, [label]);
 
   return (
+    <span className="flex items-center gap-2 text-[13px] font-medium">
+      <span className="animate-spin inline-block">⏳</span>
+      {label}... {pct}%
+    </span>
+  );
+}
+
+/* ═══════════════════════════════════════════
+   UPLOAD ZONE
+   ═══════════════════════════════════════════ */
+
+function UploadZone({
+  title,
+  label,
+  accept,
+  icon,
+  file,
+  preview,
+  onFile,
+  onClear,
+  aspectClass,
+}: {
+  title: string;
+  label: string;
+  accept: string;
+  icon: React.ReactNode;
+  file: File | null;
+  preview: string | null;
+  onFile: (f: File) => void;
+  onClear: () => void;
+  aspectClass: string;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [dragOver, setDragOver] = useState(false);
+
+  const handleDrop = (e: DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const f = e.dataTransfer.files[0];
+    if (f) onFile(f);
+  };
+
+  const isVideo = accept.startsWith("video");
+
+  return (
+    <div>
+      <span className="block mb-2 text-[15px] font-bold text-[#252b37]">{title}</span>
     <div
-      className="relative rounded-2xl overflow-hidden bg-gray-200 aspect-[9/16] w-[41vw] md:w-[220px] shrink-0 cursor-pointer select-none"
-      onClick={toggleMute}
-      role="button"
-      tabIndex={0}
+      className={`relative w-full bg-white rounded-xl overflow-hidden transition-all ${aspectClass} ${
+        file ? "border-2 border-[#E8E8EC]" : ""
+      }`}
+      onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={handleDrop}
     >
-      <video
-        ref={videoRef}
-        src={src}
-        autoPlay
-        loop
-        muted
-        playsInline
-        className="absolute inset-0 w-full h-full object-cover"
-        style={{ pointerEvents: "none" }}
+      {file && preview ? (
+        <>
+          {isVideo ? (
+            <video
+              src={preview}
+              className="absolute inset-0 w-full h-full object-cover"
+              muted
+              loop
+              autoPlay
+              playsInline
+            />
+          ) : (
+            <img
+              src={preview}
+              alt="Preview"
+              className="absolute inset-0 w-full h-full object-cover"
+            />
+          )}
+          <button
+            onClick={(e) => { e.stopPropagation(); onClear(); }}
+            className="absolute top-3 right-3 w-8 h-8 bg-black/40 backdrop-blur-sm rounded-full flex items-center justify-center cursor-pointer hover:bg-black/60 transition-colors z-10"
+          >
+            <CloseIcon />
+          </button>
+        </>
+      ) : (
+        <div
+          onClick={() => inputRef.current?.click()}
+          className={`absolute inset-0 border-2 border-dashed rounded-xl flex flex-col items-center justify-center cursor-pointer transition-colors ${
+            dragOver ? "border-[#4f7df3] bg-[#4f7df3]/5" : "border-[#C5C5D0] hover:border-[#9A9AA8]"
+          }`}
+        >
+          {icon}
+          <span className="mt-3 text-[18px] font-medium text-[#9A9AA8]">{label}</span>
+        </div>
+      )}
+      <input
+        ref={inputRef}
+        type="file"
+        accept={accept}
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) onFile(f);
+          e.target.value = "";
+        }}
       />
-      {/* Mute/Unmute indicator — Apple-style glass */}
-      <div
-        className="absolute top-3 right-3 w-9 h-9 bg-white/20 backdrop-blur-xl border border-white/30 rounded-full flex items-center justify-center z-10 transition-all shadow-lg pointer-events-none"
-      >
-        {muted ? (
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-            <path d="M11 5L6 9H2v6h4l5 4V5z" fill="white" fillOpacity="0.85" />
-            <path d="M16 9.5L21 14.5" stroke="white" strokeWidth="2" strokeLinecap="round" />
-            <path d="M21 9.5L16 14.5" stroke="white" strokeWidth="2" strokeLinecap="round" />
-          </svg>
-        ) : (
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-            <path d="M11 5L6 9H2v6h4l5 4V5z" fill="white" fillOpacity="0.85" />
-            <path d="M15.54 8.46a5 5 0 010 7.07" stroke="white" strokeWidth="2" strokeLinecap="round" />
-            <path d="M19.07 4.93a10 10 0 010 14.14" stroke="white" strokeWidth="2" strokeLinecap="round" />
-          </svg>
-        )}
-      </div>
+    </div>
     </div>
   );
 }
 
 /* ═══════════════════════════════════════════
-   HERO
+   UTM HELPER
    ═══════════════════════════════════════════ */
 
-function Hero() {
-  return (
-    <section className="pt-8 md:pt-12 pb-6 bg-[#F6F6F8]">
-      <div className="container-main text-center">
-        {/* Main headline */}
-        <h1 className="text-[36px] md:text-[52px] lg:text-[64px] font-extrabold text-[#1a1a1a] leading-[1.1] mb-5 tracking-tight">
-          Create winning Ads{" "}
-          <span className="gradient-text">with AI</span>
-        </h1>
+function getPricingUrlWithUtms(): string {
+  const base = "https://creafy.ai/pricing";
+  if (typeof window === "undefined") return base;
 
-        {/* Subtitle */}
-        <p className="text-[15px] md:text-[21px] text-[#444] mb-8">
-          Write your script → Pick an actor → Generate video
-        </p>
+  const currentParams = new URLSearchParams(window.location.search);
+  const utmKeys = ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "ref", "fbclid", "gclid"];
+  const forwardParams = new URLSearchParams();
 
-        {/* CTA */}
-        <a href="/pricing" className="inline-flex items-center gap-2 btn-dark text-[16px] px-10 py-4 w-full max-w-[340px] md:w-auto md:max-w-none">
-          <SparkleIcon className="w-4 h-4" />
-          Create your first ad
-        </a>
-      </div>
+  utmKeys.forEach((key) => {
+    const val = currentParams.get(key);
+    if (val) forwardParams.set(key, val);
+  });
 
-      {/* Video Carousel (horizontal scroll on mobile, 4 videos) */}
-      <div className="mt-10 overflow-x-auto scrollbar-hide">
-        <div className="flex gap-3 px-4 md:justify-center md:px-0 w-max md:w-full md:max-w-3xl md:mx-auto">
-          {["/dp1.mp4", "/dp2.mp4", "/dp3.mp4", "/dp4.mp4"].map((src, i) => (
-            <VideoCard key={i} src={src} id={`hero-${i}`} />
-          ))}
-        </div>
-      </div>
-    </section>
-  );
+  if (!forwardParams.has("ref")) forwardParams.set("ref", "home");
+
+  const qs = forwardParams.toString();
+  return `${base}?${qs}`;
 }
 
 /* ═══════════════════════════════════════════
-   BETTER VIDEO ADS (arcads hero section)
+   RESULT POPUP (unclosable)
    ═══════════════════════════════════════════ */
 
-function BetterVideoAds() {
-  return (
-    <section className="py-20 bg-white">
-      <div className="container-main text-center">
-        <h2 className="text-[32px] md:text-[44px] lg:text-[52px] font-extrabold text-[#1a1a1a] leading-[1.1] mb-5 tracking-tight">
-          The fastest way to create{" "}
-          <span className="gradient-text">video ads</span>
-        </h2>
-        <p className="text-[16px] md:text-[20px] text-[#888] max-w-3xl mx-auto mb-14 leading-relaxed">
-          No tools, no timeline, no production headaches. Just 3 steps from idea to ad, in under 2 minutes.
-        </p>
+function ResultPopup({ imagePreview }: { imagePreview: string | null }) {
+  const [showWarning, setShowWarning] = useState(false);
 
-        {/* 3 Feature Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          {[
-            {
-              step: "Step 1",
-              title: "Write your script",
-              img: "/step1a.png",
-            },
-            {
-              step: "Step 2",
-              title: "Choose an actor",
-              img: "/step2a.png",
-            },
-            {
-              step: "Step 3",
-              title: "Launch your ad",
-              img: "/step3a.png",
-            },
-          ].map((card, i) => (
-            <div key={i} className="bg-[#f8f8fa] rounded-2xl overflow-hidden text-left hover:shadow-md transition-shadow">
-              <div className="aspect-[3/2] md:aspect-[4/3] overflow-hidden">
-                <img src={card.img} alt={card.title} className="w-full h-full object-cover" />
-              </div>
-              <div className="p-4 md:p-6 bg-[#5C7DEE] rounded-b-2xl">
-                <h3 className="text-[18px] md:text-[22px] font-bold text-white flex items-center gap-2">
-                  <span className="bg-[#1a1a1a] text-white text-[13px] font-extrabold px-2.5 py-1 rounded-md">{card.step}</span>
-                  {card.title}
-                </h3>
-              </div>
+  const handlePlay = () => {
+    setShowWarning(true);
+    setTimeout(() => {
+      window.location.href = getPricingUrlWithUtms();
+    }, 4000);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center px-6">
+      {/* Warning overlay — creafy style */}
+      {showWarning && (
+        <div className="fixed inset-0 z-[60] bg-black/70 backdrop-blur-sm flex items-center justify-center px-6">
+          <div className="bg-[#F6F6F8] rounded-3xl px-8 py-10 max-w-[360px] w-full text-center shadow-2xl">
+            {/* Lock icon */}
+            <div className="w-16 h-16 bg-[#1a1a1a] rounded-2xl flex items-center justify-center mx-auto mb-5">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
             </div>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-}
 
-/* ═══════════════════════════════════════════
-   AI ACTORS
-   ═══════════════════════════════════════════ */
-
-function AIActors() {
-  return (
-    <section className="py-20 bg-[#f8f8fa]">
-      <div className="container-main text-center">
-        <h2 className="text-[28px] md:text-[42px] font-extrabold text-[#1a1a1a] mb-3 tracking-tight">
-          The most realistic and captivating{" "}
-          <span className="gradient-text">AI Actors</span>
-        </h2>
-        <p className="text-[16px] md:text-[18px] text-[#888] mb-8">
-          The best AI UGC library with 1,000+ AI Actors
-        </p>
-        <a href="/pricing" className="inline-flex items-center gap-2 btn-dark px-8 py-3.5 mb-14">
-          <SparkleIcon className="w-4 h-4" />
-          Create your first ad
-        </a>
-
-        {/* Actors Showcase */}
-        <div className="max-w-2xl mx-auto">
-          <div className="rounded-2xl overflow-hidden">
-            <img src="/ooo4.webp" alt="AI Actors showcase" className="w-full h-full object-cover" />
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-/* ═══════════════════════════════════════════
-   PRODUCT IN HAND
-   ═══════════════════════════════════════════ */
-
-function ProductInHand() {
-  return (
-    <section className="py-20 bg-white">
-      <div className="container-main">
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
-          {/* Text */}
-          <div>
-            <p className="text-[13px] text-[#667eea] font-semibold mb-3 uppercase tracking-wider">Avatar holding your product</p>
-            <h2 className="text-[28px] md:text-[38px] font-extrabold text-[#1a1a1a] mb-4 tracking-tight leading-[1.15]">
-              Create your own <span className="text-[#5C7DEE]">AI Actor</span>
-            </h2>
-            <p className="text-[16px] md:text-[18px] text-[#888] leading-relaxed mb-8">
-              Generate a face and make them hold your product, show your app, and wear your clothes.
+            <h3 className="text-[28px] font-extrabold text-[#1a1a1a] tracking-tight mb-3">
+              Your video is ready!
+            </h3>
+            <p className="text-[17px] text-[#555] font-medium leading-relaxed mb-7">
+              Watch it now for just $29.
             </p>
-            <a href="/pricing" className="inline-flex items-center gap-2 btn-dark px-8 py-3.5">
-              <SparkleIcon className="w-4 h-4" />
-              Create your first ad
-            </a>
-          </div>
 
-          {/* Images */}
-          <div className="grid grid-cols-2 gap-3">
-            {["/ooo5.webp", "/ooo6.webp"].map((src, i) => (
-              <div key={i} className="aspect-[3/4] rounded-2xl overflow-hidden">
-                <img src={src} alt={`Product in hand ${i + 1}`} className="w-full h-full object-cover" />
-              </div>
-            ))}
+            {/* Loading bar */}
+            <div className="w-full h-2.5 bg-[#E8E8EC] rounded-full overflow-hidden">
+              <div className="h-full bg-[#1a1a1a] rounded-full animate-loading-bar" />
+            </div>
+
+            <p className="text-[14px] text-[#777] font-medium mt-4">
+              Redirecting...
+            </p>
           </div>
         </div>
-      </div>
-    </section>
-  );
-}
+      )}
 
-/* ═══════════════════════════════════════════
-   FOOTER
-   ═══════════════════════════════════════════ */
+      <div className="relative w-full max-w-[420px] rounded-2xl overflow-hidden">
+        {/* Blurred image */}
+        <div className="relative aspect-[4/3] w-full">
+          {imagePreview ? (
+            <img
+              src={imagePreview}
+              alt="Result"
+              className="w-full h-full object-cover"
+              style={{ filter: "blur(20px) brightness(0.7)", transform: "scale(1.1)" }}
+            />
+          ) : (
+            <div className="w-full h-full bg-[#333]" />
+          )}
 
-function Footer() {
-  return (
-    <footer className="py-12 bg-[#1a1a1a]">
-      <div className="container-main">
-        <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-10 md:gap-0">
-          {/* Brand */}
-          <div>
-            <span className="flex items-center gap-2 text-[20px] font-extrabold text-white tracking-tight mb-3">
-              <span className="w-8 h-8 bg-white rounded-lg flex items-center justify-center text-[#1a1a1a] text-[18px] font-extrabold">C</span>
-              creafy
+          {/* Play button overlay */}
+          <button
+            onClick={handlePlay}
+            className="absolute inset-0 flex flex-col items-center justify-center cursor-pointer group"
+          >
+            <div className="transform group-hover:scale-110 transition-transform">
+              <BigPlayIcon />
+            </div>
+            <span className="mt-3 text-white/80 text-[15px] font-semibold">
+              Tap to play your video
             </span>
-            <p className="text-[13px] text-[#888] max-w-[240px] leading-relaxed">
-              Create winning video ads with AI actors in under 2 minutes.
-            </p>
-          </div>
-
-          {/* Links */}
-          <div className="flex gap-16">
-            <div>
-              <h4 className="text-[13px] font-semibold text-white mb-3">Product</h4>
-              <ul className="space-y-2">
-                {["Features", "Pricing", "Examples", "Languages"].map((item) => (
-                  <li key={item}>
-                    <span className="text-[13px] text-[#888] hover:text-white transition-colors cursor-pointer">{item}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <div>
-              <h4 className="text-[13px] font-semibold text-white mb-3">Company</h4>
-              <ul className="space-y-2">
-                {["About", "Blog", "Contact", "Careers"].map((item) => (
-                  <li key={item}>
-                    <span className="text-[13px] text-[#888] hover:text-white transition-colors cursor-pointer">{item}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <div>
-              <h4 className="text-[13px] font-semibold text-white mb-3">Legal</h4>
-              <ul className="space-y-2">
-                {["Privacy", "Terms", "Refund Policy"].map((item) => (
-                  <li key={item}>
-                    <span className="text-[13px] text-[#888] hover:text-white transition-colors cursor-pointer">{item}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </div>
+          </button>
         </div>
 
-        {/* Bottom */}
-        <div className="mt-10 pt-6 border-t border-[#333] flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-          <p className="text-[12px] text-[#666]">&copy; 2026 Creafy.ai. All rights reserved.</p>
-          <div className="flex items-center gap-4">
-            <span className="text-[12px] text-[#666] hover:text-white transition-colors cursor-pointer">support@creafy.ai</span>
+        {/* Bottom bar */}
+        <div className="bg-[#1a1a1a] px-5 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <span className="w-7 h-7 bg-white rounded-md flex items-center justify-center text-[#1a1a1a] text-[13px] font-extrabold">
+              C
+            </span>
+            <span className="text-white/90 text-[14px] font-semibold">Your video is ready</span>
+          </div>
+          <div className="flex items-center gap-1">
+            <span className="w-2 h-2 bg-green-400 rounded-full animate-pulse" />
+            <span className="text-green-400 text-[12px] font-medium">HD</span>
           </div>
         </div>
       </div>
-    </footer>
+    </div>
   );
 }
 
@@ -315,43 +286,124 @@ function Footer() {
    PAGE
    ═══════════════════════════════════════════ */
 
-function TopNav() {
+const STEPS = [
+  "Uploading video",
+  "Extracting frames",
+  "Generating preview",
+];
+
+export default function HomePage() {
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [videoPreview, setVideoPreview] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [currentStep, setCurrentStep] = useState(-1);
+  const [showPopup, setShowPopup] = useState(false);
+
+  const handleImageFile = (f: File) => {
+    setImageFile(f);
+    setImagePreview(URL.createObjectURL(f));
+  };
+
+  const handleVideoFile = (f: File) => {
+    setVideoFile(f);
+    setVideoPreview(URL.createObjectURL(f));
+  };
+
+  const clearImage = () => {
+    if (imagePreview) URL.revokeObjectURL(imagePreview);
+    setImageFile(null);
+    setImagePreview(null);
+  };
+
+  const clearVideo = () => {
+    if (videoPreview) URL.revokeObjectURL(videoPreview);
+    setVideoFile(null);
+    setVideoPreview(null);
+  };
+
+  const advanceStep = () => {
+    setCurrentStep((prev) => {
+      const next = prev + 1;
+      if (next >= STEPS.length) {
+        // All steps done → show popup
+        setShowPopup(true);
+        setLoading(false);
+        return -1;
+      }
+      return next;
+    });
+  };
+
+  const handleGenerate = () => {
+    setLoading(true);
+    setCurrentStep(0);
+  };
+
   return (
-    <nav className="pt-6 pb-4 bg-[#F6F6F8]">
-      <div className="container-main flex items-center justify-between">
-        <span className="flex items-center gap-2 text-[22px] font-extrabold text-[#1a1a1a] tracking-tight">
-          <span className="w-9 h-9 bg-[#1a1a1a] rounded-lg flex items-center justify-center text-white text-[20px] font-extrabold">C</span>
-          creafy
+    <div className="min-h-screen bg-[#F6F6F8] flex flex-col items-center md:justify-center px-14 py-8 md:py-4">
+      {/* Logo */}
+      <div className="flex items-center gap-2 mb-8 md:mb-4">
+        <span className="w-9 h-9 bg-[#1a1a1a] rounded-lg flex items-center justify-center text-white text-[20px] font-extrabold">
+          C
         </span>
-        <span className="text-[14px] font-medium text-[#555] hover:text-[#1a1a1a] transition-colors cursor-pointer">Log in</span>
+        <span className="text-[22px] font-extrabold text-[#1a1a1a] tracking-tight">
+          creafy<span className="text-[#9A9AA8]">.ai</span>
+        </span>
       </div>
-    </nav>
-  );
-}
 
-export default function Home() {
-  return (
-    <main>
-      <TopNav />
-      <Hero />
-      <BetterVideoAds />
-      <ProductInHand />
-      {/* Trusted by brands */}
-      <section className="py-16 bg-white">
-        <div className="container-main text-center">
-          <h2 className="text-[26px] md:text-[36px] font-bold text-[#1a1a1a] mb-8">
-            Trusted by 300+ brands making <span className="text-[#5C7DEE]">$100M+</span> in sales
-          </h2>
-        </div>
-        <img
-          src="/empresas.png"
-          alt="Trusted brands"
-          className="w-full md:w-3/5 md:mx-auto h-auto"
+      {/* Upload areas */}
+      <div className="w-full max-w-[400px] md:max-w-[360px] flex flex-col gap-4 md:gap-3">
+        {/* Image upload */}
+        <UploadZone
+          title="Character Image"
+          label="Upload image"
+          accept="image/*"
+          icon={<ProfileIcon />}
+          file={imageFile}
+          preview={imagePreview}
+          onFile={handleImageFile}
+          onClear={clearImage}
+          aspectClass="aspect-[4/3] md:aspect-[2/1]"
         />
-      </section>
 
-      <AIActors />
-      <Footer />
-    </main>
+        {/* Video upload */}
+        <UploadZone
+          title="Reference Video"
+          label="Upload video"
+          accept="video/*"
+          icon={<PlayIcon />}
+          file={videoFile}
+          preview={videoPreview}
+          onFile={handleVideoFile}
+          onClear={clearVideo}
+          aspectClass="aspect-[16/9] md:aspect-[3/1]"
+        />
+
+        {/* Generate button — progress steps appear INSIDE */}
+        <button
+          className="btn-dark w-full text-[16px] disabled:opacity-60"
+          disabled={loading || !imageFile || !videoFile}
+          onClick={handleGenerate}
+        >
+          {loading && currentStep >= 0 && currentStep < STEPS.length ? (
+            <ButtonProgress
+              key={currentStep}
+              label={STEPS[currentStep]}
+              onDone={advanceStep}
+            />
+          ) : (
+            <span className="flex items-center gap-2">
+              <span className="text-[18px]">✦</span>
+              GENERATE
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* Result popup */}
+      {showPopup && <ResultPopup imagePreview={imagePreview} />}
+    </div>
   );
 }
