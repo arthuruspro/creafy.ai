@@ -20,8 +20,8 @@ import { NextRequest, NextResponse } from "next/server";
 */
 
 const STRIPE_SECRET_KEY = (process.env.STRIPE_SECRET_KEY || "").trim();
-// PRICE_PLACEHOLDER is not a Stripe price. Replace with the $29/month price id.
-const NEW_PRICE_ID = "PRICE_PLACEHOLDER";
+// $29/month recurring price, no trial.
+const NEW_PRICE_ID = "price_1UmhYSINXbaHuzvbjIcwyQe2";
 const LEGACY_PRICE_IDS = new Set([
   "price_1TEBvOINXbaHuzvbZNH6DUCB",
   "price_1TB5IiINXbaHuzvb5n2ABPv6",

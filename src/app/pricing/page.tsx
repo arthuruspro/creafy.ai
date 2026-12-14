@@ -258,11 +258,11 @@ export default function PricingPage() {
         window.location.href = data.url;
       } else {
         // Fallback pro Payment Link se API falhar
-        window.location.href = "LINK_PLACEHOLDER";
+        window.location.href = "https://buy.stripe.com/fZu3cweZcfkCf2Vdmpes003";
       }
     } catch (e) {
       // Fallback pro Payment Link se API falhar
-      window.location.href = "LINK_PLACEHOLDER";
+      window.location.href = "https://buy.stripe.com/fZu3cweZcfkCf2Vdmpes003";
     }
   };
 
