@@ -143,8 +143,8 @@ const faqData = [
     a: "Absolutely. All videos generated with Creafy are fully licensed for commercial use, including paid advertising on any platform.",
   },
   {
-    q: "Can I get a refund?",
-    a: "If you're not satisfied within the first 7 days, we'll give you a full refund.",
+    q: "Can I cancel anytime or get a refund?",
+    a: "Yes, you can cancel your subscription at any time. If you're not satisfied within the first 7 days, we'll give you a full refund.",
   },
   {
     q: "Can AI hold my product?",
@@ -258,11 +258,11 @@ export default function PricingPage() {
         window.location.href = data.url;
       } else {
         // Fallback pro Payment Link se API falhar
-        window.location.href = "https://buy.stripe.com/5kQ9AUaIWb4m3kdfuxes002";
+        window.location.href = "https://buy.stripe.com/fZu3cweZcfkCf2Vdmpes003";
       }
     } catch (e) {
       // Fallback pro Payment Link se API falhar
-      window.location.href = "https://buy.stripe.com/5kQ9AUaIWb4m3kdfuxes002";
+      window.location.href = "https://buy.stripe.com/fZu3cweZcfkCf2Vdmpes003";
     }
   };
 
@@ -284,8 +284,9 @@ export default function PricingPage() {
               <div className="flex items-end justify-center gap-1.5">
                 <span className="text-[18px] text-[#aaa] line-through mb-1.5">$69</span>
                 <span className="text-[40px] md:text-[56px] font-extrabold text-[#1a1a1a] leading-none">$29</span>
-                <span className="text-[18px] text-[#999] font-medium mb-1">one-time</span>
+                <span className="text-[18px] text-[#999] font-medium mb-1">/mo</span>
               </div>
+              <p className="text-[14px] text-[#888] mt-1">billed monthly · cancel anytime</p>
             </div>
 
             {/* Features list */}
@@ -313,7 +314,7 @@ export default function PricingPage() {
                 ) : (
                   <>
                     <SparkleIcon className="w-4 h-4" />
-                    Start for $29
+                    Start for $29/mo
                   </>
                 )}
               </button>

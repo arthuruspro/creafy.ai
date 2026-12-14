@@ -107,7 +107,7 @@ function Hero() {
         {/* CTA */}
         <a href="/pricing" className="inline-flex items-center gap-2 btn-dark text-[16px] px-10 py-4 w-full max-w-[340px] md:w-auto md:max-w-none">
           <SparkleIcon className="w-4 h-4" />
-          Create your first ad for $29
+          Create your first ad for $29/mo
         </a>
       </div>
 
@@ -198,7 +198,7 @@ function AIActors() {
         </p>
         <a href="/pricing" className="inline-flex items-center gap-2 btn-dark px-8 py-3.5 mb-14">
           <SparkleIcon className="w-4 h-4" />
-          Create your first ad for $29
+          Create your first ad for $29/mo
         </a>
 
         {/* Actors Showcase */}
@@ -232,7 +232,7 @@ function ProductInHand() {
             </p>
             <a href="/pricing" className="inline-flex items-center gap-2 btn-dark px-8 py-3.5">
               <SparkleIcon className="w-4 h-4" />
-              Create your first ad for $29
+              Create your first ad for $29/mo
             </a>
           </div>
 

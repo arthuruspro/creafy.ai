@@ -221,7 +221,7 @@ function ResultPopup({ imagePreview }: { imagePreview: string | null }) {
               Your video is ready!
             </h3>
             <p className="text-[17px] text-[#555] font-medium leading-relaxed mb-7">
-              Watch it now for just $29.
+              Watch it now for just $29/mo.
             </p>
 
             {/* Loading bar */}
