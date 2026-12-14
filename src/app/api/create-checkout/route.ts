@@ -1,16 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
 
-// $29 USD one-time price on product prod_U9O4pSJuBzRIGd.
-const ONETIME_PRICE_ID = "price_1Umfx1INXbaHuzvboPEQOvF5";
+/*
+  Create Checkout Session — gera sessao Stripe com success_url dinamica
 
-// Previous subscription offer. Ignored so a stale STRIPE_PRICE_ID cannot
-// recreate the $1 trial / $39 month checkout.
-const LEGACY_PRICE_IDS = new Set([
-  "price_1TB5IiINXbaHuzvb5n2ABPv6",
-  "price_1TEBvOINXbaHuzvbZNH6DUCB",
-]);
+  Em vez de usar Payment Link (URL estatica), cria um Checkout Session via API.
+  Isso permite incluir o session_id na success_url, que o app usa pra auto-login.
+
+  Fluxo:
+  1. Frontend chama POST /api/create-checkout
+  2. Backend cria Checkout Session no Stripe com success_url contendo {CHECKOUT_SESSION_ID}
+  3. Retorna URL do checkout pro frontend
+  4. Frontend redireciona pro Stripe
+  5. Apos pagamento, Stripe redireciona pra app.creafy.ai?checkout=success&session_id=xxx
+  6. App chama /api/auto-login com session_id pra logar automaticamente
+
+  Env vars:
+  - STRIPE_SECRET_KEY
+  - STRIPE_PRICE_ID ($29 one-time). Legacy trial/monthly ids are ignored.
+*/
 
 const STRIPE_SECRET_KEY = (process.env.STRIPE_SECRET_KEY || "").trim();
+const ONETIME_PRICE_ID = "price_1Umfx1INXbaHuzvboPEQOvF5";
+const LEGACY_PRICE_IDS = new Set([
+  "price_1TEBvOINXbaHuzvbZNH6DUCB",
+  "price_1TB5IiINXbaHuzvb5n2ABPv6",
+]);
 
 function checkoutPriceId() {
   const fromEnv = (process.env.STRIPE_PRICE_ID || "").trim();
@@ -25,61 +39,66 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Server error" }, { status: 500 });
     }
 
-    const metadata: Record<string, string> = {};
+    // Parse UTM data + Facebook cookies from request body
+    let utm: Record<string, string> = {};
+    let fbc = "";
+    let fbp = "";
+    let fbclid = "";
     try {
       const json = await req.json();
-      if (json?.utm && typeof json.utm === "object") {
-        for (const [key, value] of Object.entries(json.utm)) {
-          if (typeof value === "string" && value) metadata[key] = value;
-        }
+      if (json.utm && typeof json.utm === "object") {
+        utm = json.utm;
       }
-      for (const key of ["fbp", "fbc", "fbclid"]) {
-        const value = json?.[key];
-        if (typeof value === "string" && value) metadata[key] = value;
+      if (json.fbc) fbc = String(json.fbc);
+      if (json.fbp) fbp = String(json.fbp);
+      if (json.fbclid) fbclid = String(json.fbclid);
+    } catch {}
+
+    // $29 one-time. customer_creation keeps a Customer so the webhook can store stripe_customer_id.
+    const bodyParts = [
+      "mode=payment",
+      `line_items[0][price]=${checkoutPriceId()}`,
+      "line_items[0][quantity]=1",
+      "success_url=" + encodeURIComponent("https://app.creafy.ai?checkout=success&session_id={CHECKOUT_SESSION_ID}"),
+      "cancel_url=" + encodeURIComponent("https://creafy.ai/pricing"),
+      "allow_promotion_codes=true",
+      "customer_creation=always",
+    ];
+
+    // Add UTM params as metadata on the Checkout Session
+    const utmKeys = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"];
+    for (const key of utmKeys) {
+      if (utm[key]) {
+        bodyParts.push(`metadata[${key}]=${encodeURIComponent(utm[key])}`);
       }
-    } catch {
-      // Checkout can be created with an empty body.
     }
 
-    const params = new URLSearchParams();
-    params.set("mode", "payment");
-    params.set(
-      "success_url",
-      "https://app.creafy.ai?checkout=success&session_id={CHECKOUT_SESSION_ID}"
-    );
-    params.set("cancel_url", "https://creafy.ai/pricing");
-    params.set("allow_promotion_codes", "true");
-    params.set("customer_creation", "always");
-    params.set("adaptive_pricing[enabled]", "true");
-    params.set("branding_settings[display_name]", "Creafy");
-    params.set("branding_settings[background_color]", "#f7f4f0");
-    params.set("branding_settings[border_style]", "rounded");
-    params.set("branding_settings[button_color]", "#577def");
-    params.set("branding_settings[font_family]", "default");
-    params.set("line_items[0][price]", checkoutPriceId());
-    params.set("line_items[0][quantity]", "1");
-    for (const [key, value] of Object.entries(metadata)) {
-      params.set(`metadata[${key}]`, value);
-    }
+    // Add Facebook attribution data (fbc, fbp, fbclid) — critical for CAPI Purchase attribution
+    if (fbc) bodyParts.push(`metadata[fbc]=${encodeURIComponent(fbc)}`);
+    if (fbp) bodyParts.push(`metadata[fbp]=${encodeURIComponent(fbp)}`);
+    if (fbclid) bodyParts.push(`metadata[fbclid]=${encodeURIComponent(fbclid)}`);
 
-    const stripeRes = await fetch("https://api.stripe.com/v1/checkout/sessions", {
+    const body = bodyParts.join("&");
+
+    const res = await fetch("https://api.stripe.com/v1/checkout/sessions", {
       method: "POST",
       headers: {
-        Authorization: `Basic ${Buffer.from(`${STRIPE_SECRET_KEY}:`).toString("base64")}`,
+        Authorization: `Basic ${btoa(STRIPE_SECRET_KEY + ":")}`,
         "Content-Type": "application/x-www-form-urlencoded",
       },
-      body: params,
+      body: body,
     });
 
-    const session = await stripeRes.json();
-    if (!stripeRes.ok || typeof session.url !== "string") {
-      console.error("Stripe checkout error", session?.error?.message || stripeRes.status);
-      return NextResponse.json({ error: "Server error" }, { status: 500 });
+    const session = await res.json();
+
+    if (!res.ok) {
+      console.error("Stripe create session error:", JSON.stringify(session));
+      return NextResponse.json({ error: "Failed to create checkout" }, { status: 500 });
     }
 
     return NextResponse.json({ url: session.url });
-  } catch (err) {
-    console.error("create-checkout failed", err);
+  } catch (error) {
+    console.error("create-checkout error:", error);
     return NextResponse.json({ error: "Server error" }, { status: 500 });
   }
 }
