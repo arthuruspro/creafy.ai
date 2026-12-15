@@ -14,8 +14,6 @@ import { sendMetaCapiEvent } from "../../../lib/meta-capi";
   - STRIPE_WEBHOOK_SECRET
   - SUPABASE_URL (https://rkzktdyjoifyrbfxitmi.supabase.co)
   - SUPABASE_SERVICE_ROLE_KEY
-  - META_PIXEL_ID
-  - META_ACCESS_TOKEN
   - META_CAPI_PIXEL_ID
   - META_CAPI_TOKEN
 */
@@ -42,7 +40,7 @@ export async function POST(req: NextRequest) {
 
     console.log("Stripe webhook received:", event.type);
     console.log(
-      `META env: pixel=${!!process.env.META_PIXEL_ID}, token=${!!process.env.META_ACCESS_TOKEN}, capi_pixel=${!!process.env.META_CAPI_PIXEL_ID}, capi_token=${!!process.env.META_CAPI_TOKEN}`
+      `META env: capi_pixel=${!!process.env.META_CAPI_PIXEL_ID}, capi_token=${!!process.env.META_CAPI_TOKEN}`
     );
 
     if (event.type === "checkout.session.completed") {

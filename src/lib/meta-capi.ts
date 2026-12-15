@@ -1,8 +1,7 @@
 /*
-  Sends one Meta Conversions API event to every configured pixel.
+  Sends one Meta Conversions API event to the configured pixel.
 
-  Pairs (skipped when either value is missing):
-  - META_PIXEL_ID + META_ACCESS_TOKEN
+  Pair (skipped when either value is missing):
   - META_CAPI_PIXEL_ID + META_CAPI_TOKEN
 
   Never log access tokens.
@@ -33,11 +32,6 @@ function redactSecrets(value: unknown): string {
 
 function configuredPixels(): PixelCredentials[] {
   const pairs: { pixelId?: string; accessToken?: string; label: string }[] = [
-    {
-      label: "META_PIXEL_ID",
-      pixelId: process.env.META_PIXEL_ID,
-      accessToken: process.env.META_ACCESS_TOKEN,
-    },
     {
       label: "META_CAPI_PIXEL_ID",
       pixelId: process.env.META_CAPI_PIXEL_ID,
