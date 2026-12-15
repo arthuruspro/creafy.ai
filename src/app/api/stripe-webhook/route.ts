@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHmac, createHash } from "crypto";
+import { sendMetaCapiEvent } from "../../../lib/meta-capi";
 
 /*
   Stripe Webhook — checkout.session.completed
@@ -15,6 +16,8 @@ import { createHmac, createHash } from "crypto";
   - SUPABASE_SERVICE_ROLE_KEY
   - META_PIXEL_ID
   - META_ACCESS_TOKEN
+  - META_CAPI_PIXEL_ID
+  - META_CAPI_TOKEN
 */
 
 const SUPABASE_URL = process.env.SUPABASE_URL || "";
@@ -38,7 +41,9 @@ export async function POST(req: NextRequest) {
     }
 
     console.log("Stripe webhook received:", event.type);
-    console.log(`META env: pixel=${!!process.env.META_PIXEL_ID}, token=${!!process.env.META_ACCESS_TOKEN}`);
+    console.log(
+      `META env: pixel=${!!process.env.META_PIXEL_ID}, token=${!!process.env.META_ACCESS_TOKEN}, capi_pixel=${!!process.env.META_CAPI_PIXEL_ID}, capi_token=${!!process.env.META_CAPI_TOKEN}`
+    );
 
     if (event.type === "checkout.session.completed") {
       const session = event.data.object;
@@ -57,11 +62,13 @@ export async function POST(req: NextRequest) {
         if (metadata[key]) utmData[key] = metadata[key];
       }
 
-      // Extract Facebook attribution data
+      // Extract Facebook attribution data + client hints stored at checkout
       const fbc = metadata.fbc || "";
       const fbp = metadata.fbp || "";
+      const clientIp = metadata.client_ip || "";
+      const userAgent = metadata.user_agent || "";
 
-      console.log(`Purchase: email=${email}, value=${value} ${currency}, utm=${JSON.stringify(utmData)}, fbc=${!!fbc}, fbp=${!!fbp}`);
+      console.log(`Purchase: email=${email}, value=${value} ${currency}, utm=${JSON.stringify(utmData)}, fbc=${!!fbc}, fbp=${!!fbp}, ip=${!!clientIp}, ua=${!!userAgent}`);
 
       // 1. Criar conta no Supabase + gerar magic link
       if (email) {
@@ -69,7 +76,17 @@ export async function POST(req: NextRequest) {
       }
 
       // 2. Enviar Purchase pro Meta CAPI (com fbc/fbp pra atribuição correta)
-      await sendPurchaseEvent({ email, value, currency, fbc, fbp });
+      // event_id is the Checkout Session id (stable across webhook retries).
+      await sendPurchaseEvent({
+        email,
+        value,
+        currency,
+        fbc,
+        fbp,
+        eventId: session.id || "",
+        clientIp,
+        userAgent,
+      });
     }
 
     return NextResponse.json({ received: true });
@@ -300,63 +317,46 @@ async function sendPurchaseEvent({
   currency,
   fbc,
   fbp,
+  eventId,
+  clientIp,
+  userAgent,
 }: {
   email: string;
   value: number;
   currency: string;
   fbc?: string;
   fbp?: string;
+  eventId: string;
+  clientIp?: string;
+  userAgent?: string;
 }) {
-  const pixelId = process.env.META_PIXEL_ID;
-  const accessToken = process.env.META_ACCESS_TOKEN;
-
-  if (!pixelId || !accessToken) {
-    console.error("Missing META_PIXEL_ID or META_ACCESS_TOKEN");
-    return;
-  }
-
   const hashedEmail = email
     ? createHash("sha256").update(email.trim().toLowerCase()).digest("hex")
     : undefined;
 
-  const eventId = `purchase_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-
   // Build user_data with all available identifiers for proper attribution
-  const userData: Record<string, any> = {};
+  const userData: Record<string, string | string[]> = {};
   if (hashedEmail) userData.em = [hashedEmail];
   if (fbc) userData.fbc = fbc;       // Facebook Click ID — links purchase to the exact ad click
   if (fbp) userData.fbp = fbp;       // Facebook Browser ID — links purchase to the browser session
+  if (clientIp) userData.client_ip_address = clientIp;
+  if (userAgent) userData.client_user_agent = userAgent;
 
-  console.log(`CAPI Purchase user_data: email=${!!hashedEmail}, fbc=${!!fbc}, fbp=${!!fbp}`);
-
-  const eventData = {
-    data: [
-      {
-        event_name: "Purchase",
-        event_time: Math.floor(Date.now() / 1000),
-        event_id: eventId,
-        event_source_url: "https://creafy.ai/pricing",
-        action_source: "website",
-        user_data: userData,
-        custom_data: {
-          value: value,
-          currency: currency,
-        },
-      },
-    ],
-  };
-
-  const url = `https://graph.facebook.com/v21.0/${pixelId}/events?access_token=${accessToken}`;
+  console.log(`CAPI Purchase user_data: email=${!!hashedEmail}, fbc=${!!fbc}, fbp=${!!fbp}, ip=${!!clientIp}, ua=${!!userAgent}, event_id=${eventId}`);
 
   try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(eventData),
+    await sendMetaCapiEvent({
+      event_name: "Purchase",
+      event_time: Math.floor(Date.now() / 1000),
+      event_id: eventId,
+      event_source_url: "https://creafy.ai/pricing",
+      action_source: "website",
+      user_data: userData,
+      custom_data: {
+        value,
+        currency,
+      },
     });
-
-    const result = await response.json();
-    console.log("CAPI Purchase sent:", JSON.stringify(result));
   } catch (error) {
     console.error("CAPI Purchase error:", error);
   }

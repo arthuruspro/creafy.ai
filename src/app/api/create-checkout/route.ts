@@ -79,6 +79,15 @@ export async function POST(req: NextRequest) {
     if (fbp) bodyParts.push(`metadata[fbp]=${encodeURIComponent(fbp)}`);
     if (fbclid) bodyParts.push(`metadata[fbclid]=${encodeURIComponent(fbclid)}`);
 
+    // Client IP and user agent for Meta CAPI Purchase matching
+    const clientIp =
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      req.headers.get("x-real-ip") ||
+      "";
+    const userAgent = (req.headers.get("user-agent") || "").slice(0, 500);
+    if (clientIp) bodyParts.push(`metadata[client_ip]=${encodeURIComponent(clientIp)}`);
+    if (userAgent) bodyParts.push(`metadata[user_agent]=${encodeURIComponent(userAgent)}`);
+
     const body = bodyParts.join("&");
 
     const res = await fetch("https://api.stripe.com/v1/checkout/sessions", {
