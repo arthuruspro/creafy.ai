@@ -8,7 +8,8 @@ import { NextRequest, NextResponse } from "next/server";
   2. Valida inputs (script ≤ 2000 chars, avatar_name, voice_name)
   3. Checa quota (videos_used < videos_limit)
   4. Busca HeyGen IDs (avatars.provider_avatar_id, voices.provider_voice_id)
-  5. Chama HeyGen POST /v3/videos (avatar, 9:16, 720p); retry once if the look requires an engine
+  5. Chama HeyGen POST /v3/videos (avatar, 9:16, 720p); retry once if the look requires an engine.
+     Avatar 6, e qualquer invalid_parameter em resolution pedindo 1080p, sobe para 1080p uma vez.
   6. Insere row em videos (status: processing, provider_job_id)
   7. Incrementa profiles.videos_used via RPC
   8. Retorna { video_id, status: 'processing' }
@@ -57,6 +58,25 @@ async function callHeygenCreateVideo(body: object) {
   });
   const heygenData = await heygenRes.json();
   return { heygenRes, heygenData };
+}
+
+function isAvatar6Engine(engineType: string | null): boolean {
+  return engineType === "heygen-avatar-6" || engineType === "heygen-avatar-6-turbo";
+}
+
+// Avatar 6 accepts only 1080p or 2k. Match the structured HeyGen error so a 720p
+// create can be retried once at 1080p, including after the default engine switches.
+function heygenRequires1080p(heygenData: any): boolean {
+  const rawError = heygenData?.error;
+  const message =
+    typeof rawError?.message === "string"
+      ? rawError.message
+      : JSON.stringify(rawError ?? heygenData);
+  return (
+    rawError?.code === "invalid_parameter" &&
+    rawError?.param === "resolution" &&
+    message.includes("1080p")
+  );
 }
 
 export async function POST(req: NextRequest) {
@@ -173,6 +193,8 @@ export async function POST(req: NextRequest) {
     let { heygenRes, heygenData } = await callHeygenCreateVideo(basePayload);
 
     // Avatar 6 looks reject a create that omits engine. Retry once with the type HeyGen names.
+    // That retry uses 1080p. A resolution error that mentions 1080p (any engine) also
+    // retries once at 1080p. A create that already asked for 1080p is not retried again.
     if (!heygenRes.ok || heygenData?.error) {
       const rawError = heygenData?.error;
       const errorMessage =
@@ -191,14 +213,35 @@ export async function POST(req: NextRequest) {
         if (match) engineType = match[1];
       }
 
-      if (engineType) {
-        console.log(`Retrying HeyGen create with engine ${engineType}`);
-        const retry = await callHeygenCreateVideo({
+      const needs1080p = isAvatar6Engine(engineType) || heygenRequires1080p(heygenData);
+
+      if (engineType || needs1080p) {
+        const retryPayload = {
           ...basePayload,
-          engine: { type: engineType },
-        });
+          ...(engineType ? { engine: { type: engineType } } : {}),
+          ...(needs1080p ? { resolution: "1080p" } : {}),
+        };
+        console.log(
+          `Retrying HeyGen create${engineType ? ` with engine ${engineType}` : ""}${needs1080p ? " at 1080p" : ""}`
+        );
+        const retry = await callHeygenCreateVideo(retryPayload);
         heygenRes = retry.heygenRes;
         heygenData = retry.heygenData;
+
+        // Non-Avatar-6 engine retries stay at 720p unless this response requires 1080p.
+        if (
+          !needs1080p &&
+          (!heygenRes.ok || heygenData?.error) &&
+          heygenRequires1080p(heygenData)
+        ) {
+          console.log("Retrying HeyGen create at 1080p");
+          const resolutionRetry = await callHeygenCreateVideo({
+            ...retryPayload,
+            resolution: "1080p",
+          });
+          heygenRes = resolutionRetry.heygenRes;
+          heygenData = resolutionRetry.heygenData;
+        }
       }
     }
 
