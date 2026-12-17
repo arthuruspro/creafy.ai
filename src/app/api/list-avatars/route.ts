@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 /*
-  List Avatars — proxy pro HeyGen GET /v2/avatars com cache de 1h.
+  List Avatars — proxy pro HeyGen GET /v3/avatars/looks com cache de 1h.
 
   Sem auth (catalogo de avatares e publico).
   Retorna array flat: { avatar_id, avatar_name, gender, preview_image_url }
@@ -37,25 +37,45 @@ export async function GET(req: NextRequest) {
     if (!cachedAvatars || now - cacheTimestamp > CACHE_TTL) {
       console.log("Fetching avatars from HeyGen API...");
 
-      const res = await fetch("https://api.heygen.com/v2/avatars", {
-        headers: { "X-Api-Key": HEYGEN_API_KEY },
-      });
+      const rawAvatars: any[] = [];
+      let nextToken: string | null = null;
 
-      if (!res.ok) {
-        console.error("HeyGen avatars error:", await res.text());
-        return NextResponse.json({ error: "Failed to fetch avatars" }, { status: 502, headers: CORS_HEADERS });
+      for (let page = 0; page < 15; page++) {
+        const tokenQuery: string = nextToken ? `&token=${encodeURIComponent(nextToken)}` : "";
+        const res: Response = await fetch(
+          `https://api.heygen.com/v3/avatars/looks?limit=50${tokenQuery}`,
+          { headers: { "X-Api-Key": HEYGEN_API_KEY } }
+        );
+
+        if (!res.ok) {
+          console.error("HeyGen avatars error:", await res.text());
+          return NextResponse.json({ error: "Failed to fetch avatars" }, { status: 502, headers: CORS_HEADERS });
+        }
+
+        const json: { data?: any[]; has_more?: boolean; next_token?: unknown } = await res.json();
+        if (Array.isArray(json.data)) rawAvatars.push(...json.data);
+
+        if (json.has_more && json.next_token) {
+          nextToken = String(json.next_token);
+        } else {
+          break;
+        }
       }
 
-      const data = await res.json();
-      const rawAvatars = data.data?.avatars || [];
-
       cachedAvatars = rawAvatars
-        .filter((a: any) => a.preview_image_url && a.avatar_name && (a.gender === "male" || a.gender === "female"))
-        .map((a: any) => ({
-          avatar_id: a.avatar_id,
-          avatar_name: a.avatar_name,
-          gender: a.gender,
-          preview_image_url: a.preview_image_url,
+        .filter((item: any) =>
+          item.id &&
+          item.name &&
+          item.preview_image_url &&
+          (!item.status || item.status === "completed") &&
+          typeof item.gender === "string" &&
+          (item.gender.toLowerCase() === "male" || item.gender.toLowerCase() === "female")
+        )
+        .map((item: any) => ({
+          avatar_id: item.id,
+          avatar_name: item.name,
+          gender: item.gender.toLowerCase(),
+          preview_image_url: item.preview_image_url,
         }));
 
       cacheTimestamp = now;

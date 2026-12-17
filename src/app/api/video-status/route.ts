@@ -9,7 +9,7 @@ import { NextRequest, NextResponse } from "next/server";
   Fluxo:
   1. Valida auth + ownership
   2. Se video ja ta ready/failed → retorna direto
-  3. Se processing → chama HeyGen GET /v1/video_status.get
+  3. Se processing → chama HeyGen GET /v3/videos/{id}
   4. Se completed → atualiza Supabase (status: ready, video_url, thumbnail_url)
   5. Se failed → atualiza Supabase (status: failed, error_message)
 
@@ -95,7 +95,7 @@ export async function GET(req: NextRequest) {
     }
 
     const heygenRes = await fetch(
-      `https://api.heygen.com/v1/video_status.get?video_id=${encodeURIComponent(video.provider_job_id)}`,
+      `https://api.heygen.com/v3/videos/${encodeURIComponent(video.provider_job_id)}`,
       { headers: { "X-Api-Key": HEYGEN_API_KEY } }
     );
 
@@ -105,12 +105,13 @@ export async function GET(req: NextRequest) {
     }
 
     const heygenData = await heygenRes.json();
-    const heygenStatus = heygenData.data?.status;
+    const data = heygenData.data;
+    const heygenStatus = data?.status;
 
     if (heygenStatus === "completed") {
-      const videoUrl = heygenData.data?.video_url || "";
-      const thumbnailUrl = heygenData.data?.thumbnail_url || "";
-      const durationSeconds = heygenData.data?.duration ? Math.round(heygenData.data.duration) : null;
+      const videoUrl = data.video_url || "";
+      const thumbnailUrl = data.thumbnail_url || "";
+      const durationSeconds = data.duration ? Math.round(data.duration) : null;
 
       // Atualiza Supabase
       await supabaseFetch(`/rest/v1/videos?id=eq.${encodeURIComponent(videoId)}`, {
@@ -136,10 +137,14 @@ export async function GET(req: NextRequest) {
     }
 
     if (heygenStatus === "failed") {
-      const err = heygenData.data?.error;
       const errorMsg =
-        (typeof err === "string" ? err : err != null ? JSON.stringify(err) : "") ||
-        "Video generation failed";
+        data.failure_message ||
+        data.failure_code ||
+        (typeof data.error === "string"
+          ? data.error
+          : data.error
+            ? JSON.stringify(data.error)
+            : "Video generation failed");
 
       await supabaseFetch(`/rest/v1/videos?id=eq.${encodeURIComponent(videoId)}`, {
         method: "PATCH",
