@@ -399,7 +399,11 @@ export default function PricingPage() {
                 <ul className="space-y-2">
                   {["Privacy", "Terms", "Refund Policy"].map((item) => (
                     <li key={item}>
-                      <span className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer">{item}</span>
+                      {item === "Privacy" ? (
+                        <a href="/privacy-policy" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">{item}</a>
+                      ) : (
+                        <span className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer">{item}</span>
+                      )}
                     </li>
                   ))}
                 </ul>
