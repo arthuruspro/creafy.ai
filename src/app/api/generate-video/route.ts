@@ -8,7 +8,7 @@ import { NextRequest, NextResponse } from "next/server";
   2. Valida inputs (script ≤ 2000 chars, avatar_name, voice_name)
   3. Checa quota (videos_used < videos_limit)
   4. Busca HeyGen IDs (avatars.provider_avatar_id, voices.provider_voice_id)
-  5. Chama HeyGen POST /v3/videos (avatar, 9:16, 720p)
+  5. Chama HeyGen POST /v3/videos (avatar, 9:16, 720p); retry once if the look requires an engine
   6. Insere row em videos (status: processing, provider_job_id)
   7. Incrementa profiles.videos_used via RPC
   8. Retorna { video_id, status: 'processing' }
@@ -44,6 +44,19 @@ async function supabaseFetch(path: string, options: RequestInit = {}) {
       ...(options.headers as Record<string, string> || {}),
     },
   });
+}
+
+async function callHeygenCreateVideo(body: object) {
+  const heygenRes = await fetch("https://api.heygen.com/v3/videos", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Api-Key": HEYGEN_API_KEY,
+    },
+    body: JSON.stringify(body),
+  });
+  const heygenData = await heygenRes.json();
+  return { heygenRes, heygenData };
 }
 
 export async function POST(req: NextRequest) {
@@ -146,7 +159,7 @@ export async function POST(req: NextRequest) {
     }
 
     // 5. Chamar HeyGen API
-    const heygenPayload = {
+    const basePayload = {
       type: "avatar",
       avatar_id: avatarProviderIdToUse,
       script: script.trim(),
@@ -157,16 +170,37 @@ export async function POST(req: NextRequest) {
 
     console.log(`Generating video for user ${userId}: avatar=${heygenAvatarId || avatar_name}, voice=${voice_name}`);
 
-    const heygenRes = await fetch("https://api.heygen.com/v3/videos", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Api-Key": HEYGEN_API_KEY,
-      },
-      body: JSON.stringify(heygenPayload),
-    });
+    let { heygenRes, heygenData } = await callHeygenCreateVideo(basePayload);
 
-    const heygenData = await heygenRes.json();
+    // Avatar 6 looks reject a create that omits engine. Retry once with the type HeyGen names.
+    if (!heygenRes.ok || heygenData?.error) {
+      const rawError = heygenData?.error;
+      const errorMessage =
+        typeof rawError?.message === "string"
+          ? rawError.message
+          : JSON.stringify(rawError ?? heygenData);
+
+      // "heygen-avatar-6" is a prefix of "heygen-avatar-6-turbo", so turbo is checked first.
+      let engineType: string | null = null;
+      if (errorMessage.includes("heygen-avatar-6-turbo")) {
+        engineType = "heygen-avatar-6-turbo";
+      } else if (errorMessage.includes("heygen-avatar-6")) {
+        engineType = "heygen-avatar-6";
+      } else {
+        const match = errorMessage.match(/\b(avatar_iii|avatar_iv|avatar_v)\b/);
+        if (match) engineType = match[1];
+      }
+
+      if (engineType) {
+        console.log(`Retrying HeyGen create with engine ${engineType}`);
+        const retry = await callHeygenCreateVideo({
+          ...basePayload,
+          engine: { type: engineType },
+        });
+        heygenRes = retry.heygenRes;
+        heygenData = retry.heygenData;
+      }
+    }
 
     if (!heygenRes.ok || heygenData.error) {
       console.error("HeyGen error:", JSON.stringify(heygenData));
