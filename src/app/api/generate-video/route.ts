@@ -8,7 +8,7 @@ import { NextRequest, NextResponse } from "next/server";
   2. Valida inputs (script ≤ 2000 chars, avatar_name, voice_name)
   3. Checa quota (videos_used < videos_limit)
   4. Busca HeyGen IDs (avatars.provider_avatar_id, voices.provider_voice_id)
-  5. Chama HeyGen POST /v2/video/generate (720x1280 vertical)
+  5. Chama HeyGen POST /v3/videos (avatar, 9:16, 720p)
   6. Insere row em videos (status: processing, provider_job_id)
   7. Incrementa profiles.videos_used via RPC
   8. Retorna { video_id, status: 'processing' }
@@ -147,29 +147,17 @@ export async function POST(req: NextRequest) {
 
     // 5. Chamar HeyGen API
     const heygenPayload = {
-      video_inputs: [
-        {
-          character: {
-            type: "avatar",
-            avatar_id: avatarProviderIdToUse,
-            avatar_style: "normal",
-          },
-          voice: {
-            type: "text",
-            input_text: script.trim(),
-            voice_id: voiceProviderIdToUse,
-          },
-        },
-      ],
-      dimension: {
-        width: 720,
-        height: 1280,
-      },
+      type: "avatar",
+      avatar_id: avatarProviderIdToUse,
+      script: script.trim(),
+      voice_id: voiceProviderIdToUse,
+      aspect_ratio: "9:16",
+      resolution: "720p",
     };
 
     console.log(`Generating video for user ${userId}: avatar=${heygenAvatarId || avatar_name}, voice=${voice_name}`);
 
-    const heygenRes = await fetch("https://api.heygen.com/v2/video/generate", {
+    const heygenRes = await fetch("https://api.heygen.com/v3/videos", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
