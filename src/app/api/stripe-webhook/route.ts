@@ -3,12 +3,19 @@ import { createHmac, createHash } from "crypto";
 import { sendMetaCapiEvent } from "../../../lib/meta-capi";
 
 /*
-  Stripe Webhook — checkout.session.completed
+  Stripe Webhook
 
-  3 acoes ao receber pagamento confirmado:
+  checkout.session.completed:
   1. Cria conta no Supabase (ou encontra existente) via Admin API
-  2. Gera magic link de auto-login e envia por email
-  3. Envia Purchase event pro Meta CAPI
+  2. Marca o profile como Pro (20 videos/mes, subscription ativa)
+  3. Gera magic link de auto-login e envia por email
+  4. Envia Purchase event pro Meta CAPI (somente neste evento)
+
+  Tambem trata o ciclo da assinatura, sem CAPI:
+  - customer.subscription.updated
+  - customer.subscription.deleted
+  - invoice.payment_failed
+  - invoice.paid (somente subscription_cycle; nunca dispara Purchase)
 
   Env vars necessarias:
   - STRIPE_WEBHOOK_SECRET
@@ -85,6 +92,15 @@ export async function POST(req: NextRequest) {
         clientIp,
         userAgent,
       });
+    } else if (event.type === "customer.subscription.updated") {
+      await handleSubscriptionUpdated(event.data.object);
+    } else if (event.type === "customer.subscription.deleted") {
+      await handleSubscriptionDeleted(event.data.object);
+    } else if (event.type === "invoice.payment_failed") {
+      await handleInvoicePaymentFailed(event.data.object);
+    } else if (event.type === "invoice.paid") {
+      // Renewal only. Never send Meta CAPI Purchase on invoice.paid.
+      await handleInvoicePaid(event.data.object);
     }
 
     return NextResponse.json({ received: true });
@@ -158,8 +174,8 @@ async function createAccountAndSendMagicLink(
       console.log(`User created: ${email} (${userId})`);
     }
 
-    // Atualiza profile com Stripe IDs + UTM data (se tiver)
-    if (userId && (stripeCustomerId || stripeSubscriptionId || Object.keys(utmData).length > 0)) {
+    // Atualiza profile com plano Pro, Stripe IDs + UTM data
+    if (userId) {
       await updateProfileStripeIds(userId, stripeCustomerId, stripeSubscriptionId, utmData);
     }
 
@@ -201,7 +217,12 @@ async function updateProfileStripeIds(
   utmData: Record<string, string> = {}
 ) {
   try {
-    const updateData: any = {};
+    const updateData: any = {
+      plan: "pro",
+      videos_limit: 20,
+      subscription_status: "active",
+      cancel_at_period_end: false,
+    };
     if (stripeCustomerId) updateData.stripe_customer_id = stripeCustomerId;
     if (stripeSubscriptionId) updateData.stripe_subscription_id = stripeSubscriptionId;
     updateData.billing_cycle_start = new Date().toISOString();
@@ -233,7 +254,12 @@ async function updateProfileStripeIds(
       // If UTM columns don't exist, retry without them
       if (err.includes("utm_")) {
         console.log("UTM columns not in DB yet, updating without UTMs...");
-        const basicData: any = {};
+        const basicData: any = {
+          plan: "pro",
+          videos_limit: 20,
+          subscription_status: "active",
+          cancel_at_period_end: false,
+        };
         if (stripeCustomerId) basicData.stripe_customer_id = stripeCustomerId;
         if (stripeSubscriptionId) basicData.stripe_subscription_id = stripeSubscriptionId;
         basicData.billing_cycle_start = new Date().toISOString();
@@ -255,6 +281,186 @@ async function updateProfileStripeIds(
     }
   } catch (error) {
     console.error("updateProfileStripeIds error:", error);
+  }
+}
+
+// ──────────────────────────────────────────────
+// Subscription lifecycle (no Meta CAPI)
+// ──────────────────────────────────────────────
+function asStripeId(value: any): string {
+  if (!value) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "object" && typeof value.id === "string") return value.id;
+  return "";
+}
+
+function unixToIso(unix: any): string | null {
+  const n = typeof unix === "number" ? unix : NaN;
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return new Date(n * 1000).toISOString();
+}
+
+function subscriptionPeriodEndIso(subscription: any): string | null {
+  return (
+    unixToIso(subscription?.current_period_end) ||
+    unixToIso(subscription?.items?.data?.[0]?.current_period_end)
+  );
+}
+
+function invoiceSubscriptionId(invoice: any): string {
+  return (
+    asStripeId(invoice?.subscription) ||
+    asStripeId(invoice?.parent?.subscription_details?.subscription)
+  );
+}
+
+function invoiceLinePeriodEndIso(invoice: any): string | null {
+  const lines = invoice?.lines?.data;
+  if (!Array.isArray(lines)) return null;
+  for (const line of lines) {
+    const iso = unixToIso(line?.period?.end);
+    if (iso) return iso;
+  }
+  return null;
+}
+
+async function findProfileId(subscriptionId: string, customerId: string): Promise<string | null> {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
+    console.error("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
+    return null;
+  }
+
+  const lookup = async (column: string, value: string) => {
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/profiles?${column}=eq.${encodeURIComponent(value)}&select=id&limit=1`,
+      {
+        headers: {
+          Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
+          apikey: SUPABASE_SERVICE_KEY,
+        },
+      }
+    );
+    if (!res.ok) {
+      console.error(`Profile lookup failed (${column}):`, await res.text());
+      return null;
+    }
+    const rows = await res.json();
+    return rows?.[0]?.id || null;
+  };
+
+  if (subscriptionId) {
+    const id = await lookup("stripe_subscription_id", subscriptionId);
+    if (id) return id;
+  }
+  if (customerId) {
+    return lookup("stripe_customer_id", customerId);
+  }
+  return null;
+}
+
+async function patchProfile(userId: string, data: Record<string, any>) {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/profiles?id=eq.${userId}`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
+      apikey: SUPABASE_SERVICE_KEY,
+      Prefer: "return=minimal",
+    },
+    body: JSON.stringify(data),
+  });
+  if (!res.ok) {
+    console.error(`Failed to update profile ${userId}:`, await res.text());
+  }
+}
+
+async function handleSubscriptionUpdated(subscription: any) {
+  try {
+    const subscriptionId = asStripeId(subscription?.id);
+    const customerId = asStripeId(subscription?.customer);
+    const userId = await findProfileId(subscriptionId, customerId);
+    if (!userId) {
+      console.error(`No profile for subscription update: sub=${subscriptionId} cus=${customerId}`);
+      return;
+    }
+
+    const update: any = {
+      subscription_status: subscription.status,
+      cancel_at_period_end: Boolean(subscription.cancel_at_period_end),
+    };
+    const periodEnd = subscriptionPeriodEndIso(subscription);
+    if (periodEnd) update.current_period_end = periodEnd;
+
+    await patchProfile(userId, update);
+    console.log(`Subscription updated for ${userId}: status=${subscription.status}`);
+  } catch (error) {
+    console.error("handleSubscriptionUpdated error:", error);
+  }
+}
+
+async function handleSubscriptionDeleted(subscription: any) {
+  try {
+    const subscriptionId = asStripeId(subscription?.id);
+    const customerId = asStripeId(subscription?.customer);
+    const userId = await findProfileId(subscriptionId, customerId);
+    if (!userId) {
+      console.error(`No profile for subscription delete: sub=${subscriptionId} cus=${customerId}`);
+      return;
+    }
+
+    await patchProfile(userId, {
+      subscription_status: "canceled",
+      cancel_at_period_end: false,
+      videos_limit: 0,
+    });
+    console.log(`Subscription canceled for ${userId}`);
+  } catch (error) {
+    console.error("handleSubscriptionDeleted error:", error);
+  }
+}
+
+async function handleInvoicePaymentFailed(invoice: any) {
+  try {
+    const subscriptionId = invoiceSubscriptionId(invoice);
+    const customerId = asStripeId(invoice?.customer);
+    const userId = await findProfileId(subscriptionId, customerId);
+    if (!userId) {
+      console.error(`No profile for payment failure: sub=${subscriptionId} cus=${customerId}`);
+      return;
+    }
+
+    await patchProfile(userId, { subscription_status: "past_due" });
+    console.log(`Subscription past_due for ${userId}`);
+  } catch (error) {
+    console.error("handleInvoicePaymentFailed error:", error);
+  }
+}
+
+async function handleInvoicePaid(invoice: any) {
+  // Purchase is sent only from checkout.session.completed.
+  if (invoice?.billing_reason !== "subscription_cycle") return;
+
+  try {
+    const subscriptionId = invoiceSubscriptionId(invoice);
+    const customerId = asStripeId(invoice?.customer);
+    const userId = await findProfileId(subscriptionId, customerId);
+    if (!userId) {
+      console.error(`No profile for renewal: sub=${subscriptionId} cus=${customerId}`);
+      return;
+    }
+
+    const update: any = {
+      videos_used: 0,
+      billing_cycle_start: new Date().toISOString(),
+      subscription_status: "active",
+    };
+    const periodEnd = invoiceLinePeriodEndIso(invoice);
+    if (periodEnd) update.current_period_end = periodEnd;
+
+    await patchProfile(userId, update);
+    console.log(`Billing cycle reset for ${userId}`);
+  } catch (error) {
+    console.error("handleInvoicePaid error:", error);
   }
 }
 

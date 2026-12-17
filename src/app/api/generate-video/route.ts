@@ -83,13 +83,24 @@ export async function POST(req: NextRequest) {
 
     // 3. Checar quota
     const profileRes = await supabaseFetch(
-      `/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=videos_used,videos_limit`
+      `/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=videos_used,videos_limit,subscription_status`
     );
     const profiles = await profileRes.json();
     if (!profiles || profiles.length === 0) {
       return jsonResponse({ error: "Profile not found" }, 404);
     }
     const profile = profiles[0];
+
+    // Block lapsed subscriptions before HeyGen or quota increment.
+    // active, trialing, and null/undefined stay allowed for older profiles.
+    const subscriptionStatus = profile.subscription_status;
+    if (
+      subscriptionStatus === "canceled" ||
+      subscriptionStatus === "past_due" ||
+      subscriptionStatus === "unpaid"
+    ) {
+      return jsonResponse({ error: "Subscription inactive" }, 403);
+    }
 
     if (profile.videos_used >= profile.videos_limit) {
       return jsonResponse({ error: "Video limit reached. Upgrade your plan for more videos." }, 403);
