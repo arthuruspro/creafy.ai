@@ -47,11 +47,15 @@ export type InternalCostProvider = {
 const BODY_SWAP_USD_PER_SECOND = 0.12;
 // Face swap US$ 0.01/s plus optional elevenlabs/voice-changer US$ 0.004/s.
 const FACE_AND_VOICE_USD_PER_SECOND = 0.014;
+// Keep these equal to PRODUCT_AD_COMPOSITE_USD and TALKING_PHOTO_USD_PER_SECOND in src/lib/credits.ts.
+const PRODUCT_AD_IMAGE_USD = 0.126;
+const PRODUCT_AD_USD_PER_SECOND = 0.05;
 
 const LABELS: Record<string, string> = {
   wavespeed:
     "Face Swap (WaveSpeedAI · US$ 0.01/s · 1 cr/s; optional Voice Changer elevenlabs/voice-changer US$ 0.004/s, total US$ 0.014/s, ceil(duration × 1.4) cr, max 5 min)",
   body_swap: "Body Swap (Pruna P-Video-2-Pro Replace, 1080p · US$ 0.12/s · 12 créditos/s)",
+  product_ad: "Product Ad (google/nano-banana-pro/edit · US$ 0.126/imagem + HeyGen Avatar 6 Turbo 1080p · US$ 0.05/s · 13 créditos fixos + 5 créditos/s)",
   heygen: "Talking Photo (HeyGen · US$ 0.05/s · 5 cr/s)",
   elevenlabs: "ElevenLabs",
   fal: "fal.ai",
@@ -77,6 +81,8 @@ function text(value: string | null | undefined): string {
 export function canonicalProvider(provider: string | null | undefined, type: string | null | undefined): string {
   const name = text(provider);
   const kind = text(type);
+  // Product Ad starts on WaveSpeed and finishes on HeyGen. Keep the image plus the video in one row.
+  if (kind === "product_ad") return "product_ad";
   // Body swap is billed on WaveSpeed, but at US$ 0.12/s, so it stays its own row.
   if (kind === "body_swap") return "body_swap";
   if (name === "wavespeed" || kind === "face_swap") return "wavespeed";
@@ -111,6 +117,25 @@ export function resolveVideoCost(row: VideoCostInput): { provider: string; secon
   const wavespeed = provider === "wavespeed";
   const heygen = provider === "heygen";
   const credits = creditsCharged(row);
+
+  // The saved cost is US$ 0.126 plus US$ 0.05 per estimated second. A stage-2 row
+  // has provider heygen, but that must not drop the composite image from the total.
+  if (provider === "product_ad") {
+    if (stored !== null) {
+      return { provider, seconds: hasDuration ? duration : 0, costUsd: stored };
+    }
+    if (hasDuration) {
+      return {
+        provider,
+        seconds: duration,
+        costUsd: Number((PRODUCT_AD_IMAGE_USD + duration * PRODUCT_AD_USD_PER_SECOND).toFixed(4)),
+      };
+    }
+    if (credits > 0) {
+      return { provider, seconds: 0, costUsd: Number((credits * 0.01).toFixed(4)) };
+    }
+    return { provider, seconds: 0, costUsd: PRODUCT_AD_IMAGE_USD };
+  }
 
   // Pruna P-Video-2-Pro Replace at 1080p bills US$ 0.12/s. A saved estimate
   // (credits × US$ 0.01) wins; otherwise duration does. Never the Face Swap US$ 0.01/s rate.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BODY_SWAP_USD_PER_SECOND } from "../credits.ts";
+import { BODY_SWAP_USD_PER_SECOND, productAdCostUsd } from "../credits.ts";
 import { buildInternalCosts, providerLabel, resolveVideoCost } from "./internal-costs.ts";
 
 test("credits are tracked beside real API cost, and HeyGen duration bills at $0.05/s", () => {
@@ -153,6 +153,78 @@ test("optional voice changer is US$ 0.014/s on top of face swap", () => {
       voice_swap_enabled: true,
     }),
     { provider: "wavespeed", seconds: 10, costUsd: 0.14 },
+  );
+});
+
+test("product ad keeps the composite image even after the provider switches to HeyGen", () => {
+  const result = buildInternalCosts({
+    videos: [
+      {
+        user_id: "user-1",
+        provider: "wavespeed",
+        type: "product_ad",
+        duration_seconds: 30,
+        estimated_cost_usd: 1.626,
+        credits_charged: 163,
+      },
+      {
+        user_id: "user-1",
+        provider: "heygen",
+        type: "product_ad",
+        duration_seconds: 30,
+        estimated_cost_usd: 1.626,
+        credits_charged: 163,
+      },
+      {
+        user_id: "user-1",
+        provider: "heygen",
+        type: "talking_photo",
+        duration_seconds: 8,
+        estimated_cost_usd: 0.4,
+        credits_charged: 40,
+      },
+    ],
+    payments: [],
+    emails: new Map([["user-1", "pro@example.com"]]),
+    usdBrlRate: 5,
+    range: "30d",
+    since: "2026-11-18",
+    until: "2026-12-18",
+  });
+
+  const productAd = result.by_provider.find((row) => row.provider === "product_ad");
+  assert.equal(productAd?.videos_count, 2);
+  assert.equal(productAd?.credits_charged, 326);
+  assert.equal(productAd?.cost_usd, 3.252);
+  assert.equal(
+    productAd?.label,
+    "Product Ad (google/nano-banana-pro/edit · US$ 0.126/imagem + HeyGen Avatar 6 Turbo 1080p · US$ 0.05/s · 13 créditos fixos + 5 créditos/s)",
+  );
+  assert.equal(result.by_provider.find((row) => row.provider === "heygen")?.cost_usd, 0.4);
+  assert.equal(result.by_provider.find((row) => row.provider === "wavespeed"), undefined);
+  assert.equal(result.by_user[0].providers.product_ad.credits_charged, 326);
+
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "heygen",
+      type: "product_ad",
+      duration_seconds: 30,
+      estimated_cost_usd: null,
+      credits_charged: 0,
+    }),
+    { provider: "product_ad", seconds: 30, costUsd: productAdCostUsd(30) },
+  );
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "wavespeed",
+      type: "product_ad",
+      duration_seconds: null,
+      estimated_cost_usd: null,
+      credits_charged: 163,
+    }),
+    { provider: "product_ad", seconds: 0, costUsd: 1.63 },
   );
 });
 

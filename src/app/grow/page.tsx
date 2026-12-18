@@ -7,7 +7,11 @@ import {
   CREDIT_USD,
   FACE_SWAP_CREDITS_PER_SECOND,
   PRO_CREDITS_LIMIT,
+  PRODUCT_AD_COMPOSITE_CREDITS,
+  PRODUCT_AD_COMPOSITE_USD,
   TALKING_PHOTO_CREDITS_PER_SECOND,
+  productAdCostUsd,
+  productAdCreditsFromSeconds,
 } from "@/lib/credits";
 
 type RangeKey = "today" | "yesterday" | "7d" | "30d" | "max";
@@ -964,7 +968,7 @@ function InternalCostsPanel({ data, error, loading }: { data: InternalCosts | nu
       <div>
         <h2 className="text-[16px] font-extrabold text-[#1a1a1a]">Custos Internos (APIs)</h2>
         <p className="mt-1 max-w-3xl text-[12px] leading-relaxed text-[#888]">
-          Pro é US$ 29/mês e inclui {PRO_CREDITS_LIMIT.toLocaleString("pt-BR")} créditos por mês, sem acumular. 1 crédito = {usd(CREDIT_USD)} de custo real de API (teto de {usd(PRO_CREDITS_LIMIT * CREDIT_USD)} por mês). Face Swap custa {FACE_SWAP_CREDITS_PER_SECOND} crédito/segundo (WaveSpeedAI {usd(FACE_SWAP_CREDITS_PER_SECOND * CREDIT_USD)}/s). Face & Voice Changer opcional usa WaveSpeed elevenlabs/voice-changer a US$ 0,004/s (total Face + Voice = US$ 0,014/s, cobrado em Math.ceil(duração × 1,4) créditos, no máximo 5 minutos). Body Swap (Pruna P-Video-2-Pro Replace, 1080p) custa {BODY_SWAP_CREDITS_PER_SECOND} créditos/segundo ({usd(BODY_SWAP_USD_PER_SECOND)}/s). Talking Photo (HeyGen Avatar 6 Turbo 1080p) custa {TALKING_PHOTO_CREDITS_PER_SECOND} créditos/segundo ({usd(TALKING_PHOTO_CREDITS_PER_SECOND * CREDIT_USD)}/s). Créditos debitados ficam ao lado do custo real: HeyGen com duração usa {usd(0.05)} × segundos; sem duração, o custo salvo ou ~10s = {usd(0.5)}. Face Swap usa o custo salvo ou a duração × {usd(0.01)} (30s se a duração não existir; com Voice Changer, duração × US$ 0,014). Body Swap usa o custo salvo ou a duração × {usd(BODY_SWAP_USD_PER_SECOND)}.
+          Pro é US$ 29/mês e inclui {PRO_CREDITS_LIMIT.toLocaleString("pt-BR")} créditos por mês, sem acumular. 1 crédito = {usd(CREDIT_USD)} de custo real de API (teto de {usd(PRO_CREDITS_LIMIT * CREDIT_USD)} por mês). Face Swap custa {FACE_SWAP_CREDITS_PER_SECOND} crédito/segundo (WaveSpeedAI {usd(FACE_SWAP_CREDITS_PER_SECOND * CREDIT_USD)}/s). Face & Voice Changer opcional usa WaveSpeed elevenlabs/voice-changer a US$ 0,004/s (total Face + Voice = US$ 0,014/s, cobrado em Math.ceil(duração × 1,4) créditos, no máximo 5 minutos). Body Swap (Pruna P-Video-2-Pro Replace, 1080p) custa {BODY_SWAP_CREDITS_PER_SECOND} créditos/segundo ({usd(BODY_SWAP_USD_PER_SECOND)}/s). Talking Photo (HeyGen Avatar 6 Turbo 1080p) custa {TALKING_PHOTO_CREDITS_PER_SECOND} créditos/segundo ({usd(TALKING_PHOTO_CREDITS_PER_SECOND * CREDIT_USD)}/s). Product Ad (google/nano-banana-pro/edit US$ {PRODUCT_AD_COMPOSITE_USD.toLocaleString("pt-BR", { minimumFractionDigits: 3, maximumFractionDigits: 3 })}/imagem + HeyGen Avatar 6 Turbo 1080p {usd(TALKING_PHOTO_CREDITS_PER_SECOND * CREDIT_USD)}/s) custa {PRODUCT_AD_COMPOSITE_CREDITS} créditos fixos + {TALKING_PHOTO_CREDITS_PER_SECOND} créditos/s (ex.: 30s = {productAdCreditsFromSeconds(30).toLocaleString("pt-BR")} créditos / {usd(productAdCostUsd(30))}). Créditos debitados ficam ao lado do custo real: HeyGen com duração usa {usd(0.05)} × segundos; sem duração, o custo salvo ou ~10s = {usd(0.5)}. Face Swap usa o custo salvo ou a duração × {usd(0.01)} (30s se a duração não existir; com Voice Changer, duração × US$ 0,014). Body Swap usa o custo salvo ou a duração × {usd(BODY_SWAP_USD_PER_SECOND)}. Product Ad usa o custo salvo (imagem + segundos de HeyGen), inclusive depois que o provider vira HeyGen; sem ele, a duração com a imagem ou os créditos × {usd(CREDIT_USD)}.
         </p>
       </div>
       {loading && !data && <p className="text-[13px] text-[#999]">Carregando custos…</p>}
