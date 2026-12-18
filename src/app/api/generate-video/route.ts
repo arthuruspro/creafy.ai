@@ -60,11 +60,12 @@ async function callHeygenCreateVideo(body: object) {
   return { heygenRes, heygenData };
 }
 
-// Estimate only. HeyGen bills about $0.50/min; speech is ~2.5 words/sec, with a $0.10 floor.
+// Provisional until HeyGen returns duration. Avatar 6 Turbo 1080p is $0.05/s ($3.00/min).
+// Speech is ~2.5 words/sec. video-status replaces this with duration_seconds * 0.05.
 function estimateHeygenCostUsd(script: string): number {
   const words = script.trim().split(/\s+/).filter(Boolean).length;
-  const usd = (words / 2.5 / 60) * 0.5;
-  return Number(Math.max(0.1, usd).toFixed(4));
+  const seconds = words / 2.5;
+  return Number((seconds * 0.05).toFixed(4));
 }
 
 function isAvatar6Engine(engineType: string | null): boolean {

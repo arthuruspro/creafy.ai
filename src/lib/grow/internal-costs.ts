@@ -92,6 +92,14 @@ export function resolveVideoCost(row: VideoCostInput): { provider: string; secon
   const wavespeed = provider === "wavespeed";
   const heygen = provider === "heygen";
 
+  // HeyGen Avatar 6 Turbo 1080p bills $0.05/s. A saved cost is only a script
+  // estimate until duration_seconds exists; then duration wins over that estimate
+  // and over the old flat $0.25 placeholder. Unknown duration with no saved cost
+  // assumes ~10s = $0.50.
+  if (heygen && hasDuration) {
+    return { provider, seconds: duration, costUsd: duration * 0.05 };
+  }
+
   if (stored !== null) {
     return { provider, seconds: hasDuration ? duration : 0, costUsd: stored };
   }
@@ -100,7 +108,7 @@ export function resolveVideoCost(row: VideoCostInput): { provider: string; secon
     return { provider, seconds, costUsd: seconds * 0.01 };
   }
   if (heygen) {
-    return { provider, seconds: hasDuration ? duration : 0, costUsd: 0.25 };
+    return { provider, seconds: 10, costUsd: 0.5 };
   }
   return { provider, seconds: hasDuration ? duration : 0, costUsd: 0 };
 }

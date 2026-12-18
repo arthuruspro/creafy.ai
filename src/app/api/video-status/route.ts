@@ -10,7 +10,7 @@ import { NextRequest, NextResponse } from "next/server";
   1. Valida auth + ownership
   2. Se video ja ta ready/failed → retorna direto
   3. Se processing → chama HeyGen GET /v3/videos/{id}
-  4. Se completed → atualiza Supabase (status: ready, video_url, thumbnail_url)
+  4. Se completed → atualiza Supabase (status: ready, video_url, thumbnail_url, duration_seconds, estimated_cost_usd)
   5. Se failed → atualiza Supabase (status: failed, error_message)
 
   WaveSpeed (provider wavespeed, status processing):
@@ -267,6 +267,11 @@ export async function GET(req: NextRequest) {
       const videoUrl = data.video_url || "";
       const thumbnailUrl = data.thumbnail_url || "";
       const durationSeconds = data.duration ? Math.round(data.duration) : null;
+      // Avatar 6 Turbo 1080p is $0.05/s. Only write a cost when duration is known.
+      const estimatedCostUsd =
+        typeof durationSeconds === "number" && durationSeconds > 0
+          ? Number((durationSeconds * 0.05).toFixed(4))
+          : null;
 
       // Atualiza Supabase
       await supabaseFetch(`/rest/v1/videos?id=eq.${encodeURIComponent(videoId)}`, {
@@ -277,6 +282,7 @@ export async function GET(req: NextRequest) {
           video_url: videoUrl,
           thumbnail_url: thumbnailUrl,
           duration_seconds: durationSeconds,
+          ...(estimatedCostUsd !== null ? { estimated_cost_usd: estimatedCostUsd } : {}),
           completed_at: new Date().toISOString(),
         }),
       });
