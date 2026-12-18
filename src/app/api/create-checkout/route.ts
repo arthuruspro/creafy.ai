@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { pickMetadata, PROFILE_ATTRIBUTION_KEYS, STRIPE_METADATA_KEYS } from "../../../lib/attribution";
 
 /*
   Create Checkout Session — gera sessao Stripe com success_url dinamica
@@ -34,6 +35,23 @@ function checkoutPriceId() {
   return NEW_PRICE_ID;
 }
 
+function appendStripeMetadata(
+  parts: string[],
+  mode: "subscription" | "payment",
+  metadata: Record<string, string>
+) {
+  const prefixes = ["metadata"];
+  if (mode === "subscription") prefixes.push("subscription_data[metadata]");
+  if (mode === "payment") prefixes.push("payment_intent_data[metadata]");
+
+  for (const [key, value] of Object.entries(metadata)) {
+    if (!value) continue;
+    for (const prefix of prefixes) {
+      parts.push(`${prefix}[${key}]=${encodeURIComponent(value)}`);
+    }
+  }
+}
+
 export async function POST(req: NextRequest) {
   try {
     if (!STRIPE_SECRET_KEY) {
@@ -41,52 +59,48 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Server error" }, { status: 500 });
     }
 
-    // Parse UTM data + Facebook cookies from request body
-    let utm: Record<string, string> = {};
-    let fbc = "";
-    let fbp = "";
-    let fbclid = "";
+    // Accept the flat attribution payload and the previous nested `utm` shape.
+    const rawAttribution: Record<string, unknown> = {};
     try {
       const json = await req.json();
-      if (json.utm && typeof json.utm === "object") {
-        utm = json.utm;
+      if (json && typeof json === "object") {
+        if (json.utm && typeof json.utm === "object") {
+          Object.assign(rawAttribution, json.utm);
+        }
+        for (const key of PROFILE_ATTRIBUTION_KEYS) {
+          if (json[key]) rawAttribution[key] = json[key];
+        }
       }
-      if (json.fbc) fbc = String(json.fbc);
-      if (json.fbp) fbp = String(json.fbp);
-      if (json.fbclid) fbclid = String(json.fbclid);
-    } catch {}
+    } catch {
+      // Checkout still works when the browser sends no attribution.
+    }
+
+    const clientIp =
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      req.headers.get("x-real-ip") ||
+      "";
+    const userAgent = req.headers.get("user-agent") || "";
+    const metadata = pickMetadata(
+      {
+        ...rawAttribution,
+        client_ip: clientIp,
+        user_agent: userAgent,
+      },
+      STRIPE_METADATA_KEYS
+    );
 
     // $29/month, no trial. Subscription mode creates the Customer itself.
+    // payment mode would use payment_intent_data.metadata instead of subscription_data.
+    const mode = "subscription" as "subscription" | "payment";
     const bodyParts = [
-      "mode=subscription",
+      `mode=${mode}`,
       `line_items[0][price]=${checkoutPriceId()}`,
       "line_items[0][quantity]=1",
       "success_url=" + encodeURIComponent("https://app.creafy.ai?checkout=success&session_id={CHECKOUT_SESSION_ID}"),
       "cancel_url=" + encodeURIComponent("https://creafy.ai/pricing"),
       "allow_promotion_codes=true",
     ];
-
-    // Add UTM params as metadata on the Checkout Session
-    const utmKeys = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"];
-    for (const key of utmKeys) {
-      if (utm[key]) {
-        bodyParts.push(`metadata[${key}]=${encodeURIComponent(utm[key])}`);
-      }
-    }
-
-    // Add Facebook attribution data (fbc, fbp, fbclid) — critical for CAPI Purchase attribution
-    if (fbc) bodyParts.push(`metadata[fbc]=${encodeURIComponent(fbc)}`);
-    if (fbp) bodyParts.push(`metadata[fbp]=${encodeURIComponent(fbp)}`);
-    if (fbclid) bodyParts.push(`metadata[fbclid]=${encodeURIComponent(fbclid)}`);
-
-    // Client IP and user agent for Meta CAPI Purchase matching
-    const clientIp =
-      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-      req.headers.get("x-real-ip") ||
-      "";
-    const userAgent = (req.headers.get("user-agent") || "").slice(0, 500);
-    if (clientIp) bodyParts.push(`metadata[client_ip]=${encodeURIComponent(clientIp)}`);
-    if (userAgent) bodyParts.push(`metadata[user_agent]=${encodeURIComponent(userAgent)}`);
+    appendStripeMetadata(bodyParts, mode, metadata);
 
     const body = bodyParts.join("&");
 

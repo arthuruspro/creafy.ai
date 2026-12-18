@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
+import { captureAttribution, PROFILE_ATTRIBUTION_KEYS } from "../../lib/attribution";
 
 /* ═══════════════════════════════════════════
    ICONS
@@ -205,14 +206,9 @@ export default function PricingPage() {
 
   const handleCheckout = async () => {
     const eventId = `ic_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-
-    // Get fbp and fbc cookies
-    const getCookie = (name: string) => {
-      const match = document.cookie.match(new RegExp("(^| )" + name + "=([^;]+)"));
-      return match ? match[2] : undefined;
-    };
-    const fbp = getCookie("_fbp");
-    const fbc = getCookie("_fbc");
+    const attribution = captureAttribution();
+    const fbp = attribution?.fbp;
+    const fbc = attribution?.fbc;
 
     // 1) Browser pixel — InitiateCheckout with event_id for dedup
     if (typeof window !== "undefined" && (window as any).fbq) {
@@ -227,26 +223,17 @@ export default function PricingPage() {
       keepalive: true,
     }).catch(() => {});
 
-    // 3) Collect UTM params from sessionStorage
-    const utmData: Record<string, string> = {};
-    try {
-      ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"].forEach((k) => {
-        const v = sessionStorage.getItem("creafy_" + k);
-        if (v) utmData[k] = v;
-      });
-    } catch {}
-
-    // 4) Cria Checkout Session e redireciona pro Stripe
-    //    Inclui UTMs + fbc/fbp pra atribuição correta no Facebook CAPI Purchase
+    // 3) Cria Checkout Session e redireciona pro Stripe.
+    //    URL params, the 30-day cookie, and localStorage are already merged.
     setCheckoutLoading(true);
     try {
-      const checkoutBody: Record<string, any> = {};
-      if (Object.keys(utmData).length > 0) checkoutBody.utm = utmData;
-      if (fbc) checkoutBody.fbc = fbc;
-      if (fbp) checkoutBody.fbp = fbp;
-      // Captura fbclid da URL se disponível
-      const fbclid = new URLSearchParams(window.location.search).get("fbclid");
-      if (fbclid) checkoutBody.fbclid = fbclid;
+      const checkoutBody: Record<string, string> = {};
+      if (attribution) {
+        for (const key of PROFILE_ATTRIBUTION_KEYS) {
+          const value = attribution[key];
+          if (value) checkoutBody[key] = value;
+        }
+      }
 
       const res = await fetch("/api/create-checkout", {
         method: "POST",
