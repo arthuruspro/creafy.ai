@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildInternalCosts, resolveVideoCost } from "./internal-costs.ts";
+import { BODY_SWAP_USD_PER_SECOND } from "../credits.ts";
+import { buildInternalCosts, providerLabel, resolveVideoCost } from "./internal-costs.ts";
 
 test("credits are tracked beside real API cost, and HeyGen duration bills at $0.05/s", () => {
   const result = buildInternalCosts({
@@ -42,6 +43,86 @@ test("credits are tracked beside real API cost, and HeyGen duration bills at $0.
   assert.equal(result.by_provider.find((row) => row.provider === "heygen")?.cost_usd, 0.4);
   assert.equal(result.by_provider.find((row) => row.provider === "wavespeed")?.credits_charged, 10);
   assert.equal(result.by_user[0].providers.heygen.credits_charged, 40);
+});
+
+test("body swap is tracked apart from face swap at US$ 0.12 per second", () => {
+  const result = buildInternalCosts({
+    videos: [
+      {
+        user_id: "user-1",
+        provider: "wavespeed",
+        type: "face_swap",
+        duration_seconds: 10,
+        estimated_cost_usd: 0.1,
+        credits_charged: 10,
+      },
+      {
+        user_id: "user-1",
+        provider: "wavespeed",
+        type: "body_swap",
+        duration_seconds: 8,
+        estimated_cost_usd: 0.96,
+        credits_charged: 96,
+      },
+      {
+        user_id: "user-1",
+        provider: "heygen",
+        type: "talking_photo",
+        duration_seconds: 4,
+        estimated_cost_usd: null,
+        credits_charged: 20,
+      },
+    ],
+    payments: [],
+    emails: new Map([["user-1", "pro@example.com"]]),
+    usdBrlRate: 5,
+    range: "30d",
+    since: "2026-11-18",
+    until: "2026-12-18",
+  });
+
+  assert.equal(BODY_SWAP_USD_PER_SECOND, 0.12);
+  assert.equal(result.totals.credits_charged, 126);
+  assert.equal(result.totals.total_cost_usd, 1.26);
+  const bodySwap = result.by_provider.find((row) => row.provider === "body_swap");
+  assert.equal(bodySwap?.videos_count, 1);
+  assert.equal(bodySwap?.total_seconds, 8);
+  assert.equal(bodySwap?.credits_charged, 96);
+  assert.equal(bodySwap?.cost_usd, 0.96);
+  assert.equal(
+    bodySwap?.label,
+    "Body Swap (Pruna P-Video-2-Pro Replace, 1080p · US$ 0.12/s · 12 créditos/s)",
+  );
+  assert.equal(result.by_provider.find((row) => row.provider === "wavespeed")?.credits_charged, 10);
+  assert.equal(result.by_provider.find((row) => row.provider === "wavespeed")?.cost_usd, 0.1);
+  assert.equal(result.by_provider.find((row) => row.provider === "heygen")?.cost_usd, 0.2);
+  assert.equal(result.by_user[0].providers.body_swap.credits_charged, 96);
+  assert.equal(result.by_user[0].providers.body_swap.cost_brl, 4.8);
+  assert.equal(providerLabel("body_swap"), bodySwap?.label);
+
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "wavespeed",
+      type: "body_swap",
+      duration_seconds: 8,
+      estimated_cost_usd: null,
+      credits_charged: 0,
+    }),
+    { provider: "body_swap", seconds: 8, costUsd: 8 * BODY_SWAP_USD_PER_SECOND },
+  );
+
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "wavespeed",
+      type: "body_swap",
+      duration_seconds: null,
+      estimated_cost_usd: null,
+      credits_charged: 96,
+    }),
+    { provider: "body_swap", seconds: 0, costUsd: 0.96 },
+  );
 });
 
 test("missing costs fall back to credits, then the legacy provider rates", () => {

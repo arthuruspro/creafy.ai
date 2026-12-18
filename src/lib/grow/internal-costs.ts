@@ -42,9 +42,13 @@ export type InternalCostProvider = {
   cost_brl: number;
 };
 
+// US$ 0.12/s. Keep this equal to BODY_SWAP_USD_PER_SECOND in src/lib/credits.ts.
+const BODY_SWAP_USD_PER_SECOND = 0.12;
+
 const LABELS: Record<string, string> = {
-  wavespeed: "WaveSpeedAI",
-  heygen: "HeyGen",
+  wavespeed: "Face Swap (WaveSpeedAI · US$ 0.01/s · 1 cr/s)",
+  body_swap: "Body Swap (Pruna P-Video-2-Pro Replace, 1080p · US$ 0.12/s · 12 créditos/s)",
+  heygen: "Talking Photo (HeyGen · US$ 0.05/s · 5 cr/s)",
   elevenlabs: "ElevenLabs",
   fal: "fal.ai",
 };
@@ -69,11 +73,12 @@ function text(value: string | null | undefined): string {
 export function canonicalProvider(provider: string | null | undefined, type: string | null | undefined): string {
   const name = text(provider);
   const kind = text(type);
-  if (name === "wavespeed") return "wavespeed";
+  // Body swap is billed on WaveSpeed, but at US$ 0.12/s, so it stays its own row.
+  if (kind === "body_swap") return "body_swap";
+  if (name === "wavespeed" || kind === "face_swap") return "wavespeed";
   if (name === "elevenlabs" || name === "eleven_labs") return "elevenlabs";
   if (name === "fal" || name === "fal.ai" || name === "falai") return "fal";
   if (name === "heygen" || kind === "talking_photo") return "heygen";
-  if (kind === "face_swap") return "wavespeed";
   return name || kind || "other";
 }
 
@@ -102,6 +107,16 @@ export function resolveVideoCost(row: VideoCostInput): { provider: string; secon
   const wavespeed = provider === "wavespeed";
   const heygen = provider === "heygen";
   const credits = creditsCharged(row);
+
+  // Pruna P-Video-2-Pro Replace at 1080p bills US$ 0.12/s. A saved estimate
+  // (credits × US$ 0.01) wins; otherwise duration does. Never the Face Swap US$ 0.01/s rate.
+  if (provider === "body_swap" && (stored !== null || hasDuration)) {
+    return {
+      provider,
+      seconds: hasDuration ? duration : 0,
+      costUsd: stored !== null ? stored : duration * BODY_SWAP_USD_PER_SECOND,
+    };
+  }
 
   // HeyGen Avatar 6 Turbo 1080p bills $0.05/s. A saved cost is only a script
   // estimate until duration_seconds exists; then duration wins over that estimate

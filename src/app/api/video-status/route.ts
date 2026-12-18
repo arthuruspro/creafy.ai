@@ -17,9 +17,9 @@ import { TALKING_PHOTO_USD_PER_SECOND } from "../../../lib/credits";
   5. Se failed → atualiza Supabase (status: failed, error_message)
 
   WaveSpeed (provider wavespeed, status processing):
-  GET /api/v3/predictions/{id}/result
+  Face swap and body swap both poll GET /api/v3/predictions/{id}/result.
   completed/succeeded → status completed, video_url, face_swapped_video_url
-  failed (e cancelled/timeout/deleted) → status failed
+  failed (e cancelled/timeout/deleted) → status failed, refund único de credits_charged
 
   Env vars: HEYGEN_API_KEY, WAVESPEED_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 */
@@ -76,7 +76,7 @@ function readOutputUrl(task: any, body: any): string {
   return "";
 }
 
-function readWaveSpeedError(task: any, status: string): string {
+function readWaveSpeedError(task: any, status: string, product: string): string {
   const error = task?.error;
   if (typeof error === "string" && error.trim()) return error.trim().slice(0, 1000);
   if (error && typeof error === "object") {
@@ -89,8 +89,8 @@ function readWaveSpeedError(task: any, status: string): string {
       return status;
     }
   }
-  if (status === "failed") return "Face swap failed";
-  return `Face swap ${status}`;
+  if (status === "failed") return `${product} failed`;
+  return `${product} ${status}`;
 }
 
 async function updateVideo(videoId: string, fields: Record<string, unknown>) {
@@ -123,6 +123,8 @@ async function refundSettledFailure(videoId: string, video: any) {
 const WAVESPEED_FAILURE_STATUSES = new Set(["failed", "cancelled", "canceled", "timeout", "deleted"]);
 
 async function handleWaveSpeedVideo(videoId: string, video: any) {
+  const product = video?.type === "body_swap" ? "Body swap" : "Face swap";
+
   if (video.status !== "processing") {
     await refundSettledFailure(videoId, video);
     return jsonResponse({
@@ -165,7 +167,7 @@ async function handleWaveSpeedVideo(videoId: string, video: any) {
     const videoUrl = readOutputUrl(task, body);
     if (!videoUrl) {
       console.error(`WaveSpeed job ${video.provider_job_id} completed without an output URL`);
-      const errorMsg = "Face swap completed without an output URL";
+      const errorMsg = `${product} completed without an output URL`;
       const saved = await failVideoAndRefundCredits(supabaseFetch, videoId, {
         status: "failed",
         pipeline_stage: "failed",
@@ -184,7 +186,7 @@ async function handleWaveSpeedVideo(videoId: string, video: any) {
     });
     if (!saved) return jsonResponse({ status: "processing" });
 
-    console.log(`Face swap ${videoId} completed`);
+    console.log(`${product} ${videoId} completed`);
 
     return jsonResponse({
       status: "completed",
@@ -196,7 +198,7 @@ async function handleWaveSpeedVideo(videoId: string, video: any) {
   }
 
   if (WAVESPEED_FAILURE_STATUSES.has(wavespeedStatus)) {
-    const errorMsg = readWaveSpeedError(task, wavespeedStatus);
+    const errorMsg = readWaveSpeedError(task, wavespeedStatus, product);
     const saved = await failVideoAndRefundCredits(supabaseFetch, videoId, {
       status: "failed",
       pipeline_stage: "failed",
@@ -204,7 +206,7 @@ async function handleWaveSpeedVideo(videoId: string, video: any) {
     });
     if (!saved) return jsonResponse({ status: "processing" });
 
-    console.log(`Face swap ${videoId} failed: ${errorMsg}`);
+    console.log(`${product} ${videoId} failed: ${errorMsg}`);
     return jsonResponse({ status: "failed", error_message: errorMsg });
   }
 

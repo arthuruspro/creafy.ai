@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 
   POST /api/upload-url
   Authorization: Bearer <supabase_jwt>
-  Body: { kind: "video" | "face_image", contentType, fileSize, filename? }
+  Body: { kind: "video" | "face_image" | "character_image", contentType, fileSize, filename? }
 
   Retorna { path, signedUrl, token }. O browser envia o arquivo com PUT no signedUrl.
 
@@ -110,8 +110,8 @@ export async function POST(req: NextRequest) {
     const contentType = normalizeContentType(body?.contentType);
     const fileSize = body?.fileSize;
 
-    if (kind !== "video" && kind !== "face_image") {
-      return jsonResponse({ error: "kind must be video or face_image" }, 400);
+    if (kind !== "video" && kind !== "face_image" && kind !== "character_image") {
+      return jsonResponse({ error: "kind must be video, face_image, or character_image" }, 400);
     }
     if (!contentType) {
       return jsonResponse({ error: "contentType is required" }, 400);
@@ -120,14 +120,15 @@ export async function POST(req: NextRequest) {
       return jsonResponse({ error: "fileSize must be greater than 0" }, 400);
     }
 
-    const extension = kind === "video" ? VIDEO_EXTENSIONS[contentType] : IMAGE_EXTENSIONS[contentType];
+    const isVideo = kind === "video";
+    const extension = isVideo ? VIDEO_EXTENSIONS[contentType] : IMAGE_EXTENSIONS[contentType];
     if (!extension) {
       return jsonResponse({ error: "Unsupported content type" }, 400);
     }
 
-    const maxBytes = kind === "video" ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
+    const maxBytes = isVideo ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
     if (fileSize > maxBytes) {
-      const limitLabel = kind === "video" ? "100 MB" : "10 MB";
+      const limitLabel = isVideo ? "100 MB" : "10 MB";
       return jsonResponse({ error: `File must be ${limitLabel} or smaller` }, 400);
     }
 
