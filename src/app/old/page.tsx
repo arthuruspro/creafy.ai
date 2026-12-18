@@ -142,7 +142,7 @@ function BetterVideoAds() {
           <span className="gradient-text">video ads</span>
         </h2>
         <p className="text-[16px] md:text-[20px] text-[#888] max-w-3xl mx-auto mb-14 leading-relaxed">
-          No tools, no timeline, no production headaches. Just 3 steps from idea to ad, in under 2 minutes.
+          No tools, no timeline, no production headaches. Just 3 steps from idea to ad.
         </p>
 
         {/* 3 Feature Cards */}
@@ -267,7 +267,7 @@ function Footer() {
               creafy
             </span>
             <p className="text-[13px] text-[#888] max-w-[240px] leading-relaxed">
-              Create winning video ads with AI actors in under 2 minutes.
+              Create winning video ads with AI actors.
             </p>
           </div>
 
