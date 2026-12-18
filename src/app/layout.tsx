@@ -13,7 +13,7 @@ const rubik = Rubik({
 export const metadata: Metadata = {
   title: "Creafy",
   description:
-    "Turn any script into a high-converting video ad with 300+ realistic AI actors. No filming, no editing, no hassle. Ready in 2 minutes. Trusted by 300+ brands.",
+    "Turn any script into a high-converting video ad with 300+ realistic AI actors. No filming, no editing, no hassle. Trusted by 300+ brands.",
   icons: {
     icon: "/favicon.png",
   },
@@ -21,7 +21,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: "Creafy — Create Winning Video Ads with AI",
     description:
-      "Write your script, pick an AI actor, and get a professional video ad in under 2 minutes. No camera, no crew, no editing. Start today.",
+      "Write your script, pick an AI actor, and get a professional video ad. No camera, no crew, no editing. Start today.",
     url: "https://creafy.ai",
     siteName: "Creafy",
     type: "website",
@@ -31,7 +31,7 @@ export const metadata: Metadata = {
         url: "/og-image.png",
         width: 1200,
         height: 630,
-        alt: "Creafy — AI Video Ads in 2 Minutes",
+        alt: "Creafy — AI Video Ads",
       },
     ],
   },
@@ -39,7 +39,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "Creafy — Create Winning Video Ads with AI",
     description:
-      "Write your script, pick an AI actor, get a professional video ad in 2 minutes. Trusted by 300+ brands.",
+      "Write your script, pick an AI actor, get a professional video ad. Trusted by 300+ brands.",
     images: ["/og-image.png"],
   },
   robots: {
