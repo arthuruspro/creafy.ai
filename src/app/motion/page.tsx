@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, DragEvent } from "react";
+import { buildPricingUrl } from "../../lib/attribution";
 
 /* ═══════════════════════════════════════════
    ICONS
@@ -171,22 +172,7 @@ function UploadZone({
    ═══════════════════════════════════════════ */
 
 function getPricingUrlWithUtms(): string {
-  const base = "https://creafy.ai/pricing";
-  if (typeof window === "undefined") return base;
-
-  const currentParams = new URLSearchParams(window.location.search);
-  const utmKeys = ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "ref", "fbclid", "gclid"];
-  const forwardParams = new URLSearchParams();
-
-  utmKeys.forEach((key) => {
-    const val = currentParams.get(key);
-    if (val) forwardParams.set(key, val);
-  });
-
-  if (!forwardParams.has("ref")) forwardParams.set("ref", "motion");
-
-  const qs = forwardParams.toString();
-  return `${base}?${qs}`;
+  return buildPricingUrl("motion");
 }
 
 /* ═══════════════════════════════════════════

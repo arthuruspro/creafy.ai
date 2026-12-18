@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Rubik } from "next/font/google";
 import Script from "next/script";
+import AttributionCapture from "../components/AttributionCapture";
 import "./globals.css";
 
 const rubik = Rubik({
@@ -76,20 +77,6 @@ export default function RootLayout({
           'https://connect.facebook.net/en_US/fbevents.js');
           fbq('init', '2661842887675035');
           fbq('track', 'PageView');
-
-          // Capture UTM params from URL and store in sessionStorage (first touch wins)
-          (function() {
-            try {
-              var params = new URLSearchParams(window.location.search);
-              var utmKeys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
-              var hasUtm = utmKeys.some(function(k) { return params.has(k); });
-              if (hasUtm && !sessionStorage.getItem('creafy_utm_source')) {
-                utmKeys.forEach(function(k) {
-                  if (params.get(k)) sessionStorage.setItem('creafy_' + k, params.get(k));
-                });
-              }
-            } catch(e) {}
-          })();
         `}</Script>
         <noscript>
           <img
@@ -102,6 +89,7 @@ export default function RootLayout({
         </noscript>
       </head>
       <body className={`${rubik.variable} antialiased`}>
+        <AttributionCapture />
         {children}
       </body>
     </html>

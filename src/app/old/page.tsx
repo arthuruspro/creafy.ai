@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import PricingLink from "../../components/PricingLink";
 
 /* ═══════════════════════════════════════════
    ICONS
@@ -105,10 +106,10 @@ function Hero() {
         </p>
 
         {/* CTA */}
-        <a href="/pricing" className="inline-flex items-center gap-2 btn-dark text-[16px] px-10 py-4 w-full max-w-[340px] md:w-auto md:max-w-none">
+        <PricingLink className="inline-flex items-center gap-2 btn-dark text-[16px] px-10 py-4 w-full max-w-[340px] md:w-auto md:max-w-none">
           <SparkleIcon className="w-4 h-4" />
           Create your first ad for $29/mo
-        </a>
+        </PricingLink>
       </div>
 
       {/* Video Carousel (horizontal scroll on mobile, 4 videos) */}
@@ -196,10 +197,10 @@ function AIActors() {
         <p className="text-[16px] md:text-[18px] text-[#888] mb-8">
           The best AI UGC library with 1,000+ AI Actors
         </p>
-        <a href="/pricing" className="inline-flex items-center gap-2 btn-dark px-8 py-3.5 mb-14">
+        <PricingLink className="inline-flex items-center gap-2 btn-dark px-8 py-3.5 mb-14">
           <SparkleIcon className="w-4 h-4" />
           Create your first ad for $29/mo
-        </a>
+        </PricingLink>
 
         {/* Actors Showcase */}
         <div className="max-w-2xl mx-auto">
@@ -230,10 +231,10 @@ function ProductInHand() {
             <p className="text-[16px] md:text-[18px] text-[#888] leading-relaxed mb-8">
               Generate a face and make them hold your product, show your app, and wear your clothes.
             </p>
-            <a href="/pricing" className="inline-flex items-center gap-2 btn-dark px-8 py-3.5">
+            <PricingLink className="inline-flex items-center gap-2 btn-dark px-8 py-3.5">
               <SparkleIcon className="w-4 h-4" />
               Create your first ad for $29/mo
-            </a>
+            </PricingLink>
           </div>
 
           {/* Images */}
@@ -278,7 +279,7 @@ function Footer() {
                 {["Features", "Pricing", "Examples", "Languages"].map((item) => (
                   <li key={item}>
                     {item === "Pricing" ? (
-                      <a href="/pricing" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">{item}</a>
+                      <PricingLink className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">{item}</PricingLink>
                     ) : (
                       <span className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer">{item}</span>
                     )}
