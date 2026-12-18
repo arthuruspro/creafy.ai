@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BODY_SWAP_USD_PER_SECOND, productAdCostUsd } from "../credits.ts";
+import { BODY_SWAP_USD_PER_SECOND, productAdCostUsd, VIDEO_TRANSLATE_USD_PER_SECOND } from "../credits.ts";
 import { buildInternalCosts, providerLabel, resolveVideoCost } from "./internal-costs.ts";
 
 test("credits are tracked beside real API cost, and HeyGen duration bills at $0.05/s", () => {
@@ -225,6 +225,80 @@ test("product ad keeps the composite image even after the provider switches to H
       credits_charged: 163,
     }),
     { provider: "product_ad", seconds: 0, costUsd: 1.63 },
+  );
+});
+
+test("video translate stays off the Talking Photo rate", () => {
+  const result = buildInternalCosts({
+    videos: [
+      {
+        user_id: "user-1",
+        provider: "heygen",
+        type: "video_translate",
+        duration_seconds: 30,
+        estimated_cost_usd: 0.75,
+        credits_charged: 75,
+      },
+      {
+        user_id: "user-1",
+        provider: "heygen",
+        type: "video_translate",
+        duration_seconds: 60,
+        estimated_cost_usd: "1.5",
+        credits_charged: 150,
+      },
+      {
+        user_id: "user-1",
+        provider: "heygen",
+        type: "talking_photo",
+        duration_seconds: 8,
+        estimated_cost_usd: 0.4,
+        credits_charged: 40,
+      },
+    ],
+    payments: [],
+    emails: new Map([["user-1", "pro@example.com"]]),
+    usdBrlRate: 5,
+    range: "30d",
+    since: "2026-11-18",
+    until: "2026-12-18",
+  });
+
+  const translated = result.by_provider.find((row) => row.provider === "video_translate");
+  assert.equal(translated?.videos_count, 2);
+  assert.equal(translated?.total_seconds, 90);
+  assert.equal(translated?.credits_charged, 225);
+  assert.equal(translated?.cost_usd, 2.25);
+  assert.equal(
+    translated?.label,
+    "Video Translator (HeyGen Video Translate v3 precision, lip-sync, 187 idiomas · US$ 0.025/s · 2,5 créditos/s)",
+  );
+  assert.equal(result.by_provider.find((row) => row.provider === "heygen")?.cost_usd, 0.4);
+  assert.equal(result.by_user[0].providers.video_translate.credits_charged, 225);
+  assert.equal(providerLabel("video_translate"), translated?.label);
+  assert.equal(VIDEO_TRANSLATE_USD_PER_SECOND, 0.025);
+
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "heygen",
+      type: "video_translate",
+      duration_seconds: 60,
+      estimated_cost_usd: null,
+      credits_charged: 0,
+    }),
+    { provider: "video_translate", seconds: 60, costUsd: 1.5 },
+  );
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "heygen",
+      type: "video_translate",
+      duration_seconds: null,
+      estimated_cost_usd: null,
+      credits_charged: 75,
+    }),
+    { provider: "video_translate", seconds: 0, costUsd: 0.75 },
   );
 });
 

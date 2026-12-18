@@ -28,6 +28,10 @@ import {
   productAdSecondsFromScript,
   talkingPhotoCreditsFromDuration,
   talkingPhotoCreditsFromScript,
+  VIDEO_TRANSLATE_USD_PER_SECOND,
+  videoTranslateCostUsd,
+  videoTranslateCredits,
+  videoTranslateDurationError,
 } from "./credits.ts";
 
 test("Pro is 1,000 credits and one credit is one cent of API cost", () => {
@@ -118,6 +122,25 @@ test("product ad bills 13 credits plus 5 per estimated second", () => {
   }
   assert.equal(productAdCreditsFromSeconds(30), 163);
   assert.equal(productAdCostUsd(30), 1.626);
+});
+
+test("video translate bills ceil(duration × 2.5) credits inside 1s..120s", () => {
+  assert.equal(VIDEO_TRANSLATE_USD_PER_SECOND, 0.025);
+  assert.equal(videoTranslateDurationError(undefined), "duration_seconds is required");
+  assert.equal(videoTranslateDurationError("30"), "duration_seconds is required");
+  assert.equal(videoTranslateDurationError(0), "duration_seconds is required");
+  assert.equal(videoTranslateDurationError(0.4), "Videos must be between 1 second and 2 minutes");
+  assert.equal(videoTranslateDurationError(120.01), "Videos must be between 1 second and 2 minutes");
+  assert.equal(videoTranslateDurationError(1), null);
+  assert.equal(videoTranslateDurationError(120), null);
+  assert.equal(videoTranslateCredits(1), 3);
+  assert.equal(videoTranslateCredits(30), 75);
+  assert.equal(videoTranslateCredits(60), 150);
+  assert.equal(videoTranslateCredits(120), 300);
+  assert.equal(videoTranslateCostUsd(1), 0.025);
+  assert.equal(videoTranslateCostUsd(30), 0.75);
+  assert.equal(videoTranslateCostUsd(60), 1.5);
+  assert.equal(videoTranslateCostUsd(120), 3);
 });
 
 test("insufficient credit responses use the stable error code and balances", () => {
