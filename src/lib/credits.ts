@@ -8,6 +8,8 @@
   Body Swap (WaveSpeedAI pruna-ai/p-video-2-pro/replace, 1080p) is 12 credits per second (US$ 0.12/s).
   Talking Photo (HeyGen Avatar 6 Turbo 1080p) is 5 credits per second (US$ 0.05/s).
   Talking Photo seconds are estimated at ~15 characters of script per second.
+  Product Ad is one WaveSpeed google/nano-banana-pro/edit image (US$ 0.126 = 13 credits)
+  plus Talking Photo seconds (US$ 0.05/s = 5 credits/s).
 */
 
 export const PRO_CREDITS_LIMIT = 1000;
@@ -22,6 +24,10 @@ export const TALKING_PHOTO_CREDITS_PER_SECOND = 5;
 export const TALKING_PHOTO_CHARS_PER_SECOND = 15;
 export const TALKING_PHOTO_USD_PER_SECOND = TALKING_PHOTO_CREDITS_PER_SECOND * CREDIT_USD;
 export const BODY_SWAP_USD_PER_SECOND = BODY_SWAP_CREDITS_PER_SECOND * CREDIT_USD;
+
+// google/nano-banana-pro/edit at 1k is US$ 0.126. 1 credit is US$ 0.01, so the image is 13 credits.
+export const PRODUCT_AD_COMPOSITE_USD = 0.126;
+export const PRODUCT_AD_COMPOSITE_CREDITS = 13;
 
 export const MIN_FACE_SWAP_SECONDS = 3;
 export const MAX_FACE_SWAP_SECONDS = 600;
@@ -97,6 +103,25 @@ export function talkingPhotoCreditsFromScript(script: string): number {
 
 export function talkingPhotoCreditsFromDuration(durationSeconds: number): number {
   return Math.ceil(durationSeconds) * TALKING_PHOTO_CREDITS_PER_SECOND;
+}
+
+// Same script estimate as Talking Photo: at least 1 second, then 15 characters per second.
+export function productAdSecondsFromScript(script: string): number {
+  return talkingPhotoSecondsFromScript(script);
+}
+
+export function productAdCreditsFromSeconds(estSeconds: number): number {
+  return PRODUCT_AD_COMPOSITE_CREDITS + Math.max(1, Math.ceil(estSeconds)) * TALKING_PHOTO_CREDITS_PER_SECOND;
+}
+
+export function productAdCreditsFromScript(script: string): number {
+  return productAdCreditsFromSeconds(productAdSecondsFromScript(script));
+}
+
+// Real API cost, not the credit price. 13 credits cover a US$ 0.126 image.
+export function productAdCostUsd(estSeconds: number): number {
+  const seconds = Math.max(1, Math.ceil(estSeconds));
+  return Number((PRODUCT_AD_COMPOSITE_USD + seconds * TALKING_PHOTO_USD_PER_SECOND).toFixed(4));
 }
 
 export function creditsToUsd(credits: number): number {

@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 
   POST /api/upload-url
   Authorization: Bearer <supabase_jwt>
-  Body: { kind: "video" | "face_image" | "character_image", contentType, fileSize, filename? }
+  Body: { kind: "video" | "face_image" | "character_image" | "person_image" | "product_image", contentType, fileSize, filename? }
 
   Retorna { path, signedUrl, token }. O browser envia o arquivo com PUT no signedUrl.
 
@@ -110,8 +110,17 @@ export async function POST(req: NextRequest) {
     const contentType = normalizeContentType(body?.contentType);
     const fileSize = body?.fileSize;
 
-    if (kind !== "video" && kind !== "face_image" && kind !== "character_image") {
-      return jsonResponse({ error: "kind must be video, face_image, or character_image" }, 400);
+    if (
+      kind !== "video" &&
+      kind !== "face_image" &&
+      kind !== "character_image" &&
+      kind !== "person_image" &&
+      kind !== "product_image"
+    ) {
+      return jsonResponse(
+        { error: "kind must be video, face_image, character_image, person_image, or product_image" },
+        400,
+      );
     }
     if (!contentType) {
       return jsonResponse({ error: "contentType is required" }, 400);

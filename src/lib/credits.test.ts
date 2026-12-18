@@ -20,6 +20,12 @@ import {
   faceSwapWithVoiceDurationError,
   insufficientCreditsPayload,
   parseCreditBalance,
+  PRODUCT_AD_COMPOSITE_CREDITS,
+  PRODUCT_AD_COMPOSITE_USD,
+  productAdCostUsd,
+  productAdCreditsFromScript,
+  productAdCreditsFromSeconds,
+  productAdSecondsFromScript,
   talkingPhotoCreditsFromDuration,
   talkingPhotoCreditsFromScript,
 } from "./credits.ts";
@@ -97,6 +103,21 @@ test("talking photo bills 5 credits per second from script length or audio durat
   assert.equal(talkingPhotoCreditsFromDuration(1), 5);
   assert.equal(talkingPhotoCreditsFromDuration(1.2), 10);
   assert.equal(creditsToUsd(talkingPhotoCreditsFromDuration(8)), 0.4);
+});
+
+test("product ad bills 13 credits plus 5 per estimated second", () => {
+  assert.equal(PRODUCT_AD_COMPOSITE_USD, 0.126);
+  assert.equal(PRODUCT_AD_COMPOSITE_CREDITS, 13);
+  for (const chars of [1, 15, 16, 450, 5000]) {
+    const script = "a".repeat(chars);
+    const estSeconds = Math.max(1, Math.ceil(chars / 15));
+    assert.equal(productAdSecondsFromScript(script), estSeconds);
+    assert.equal(productAdCreditsFromScript(`  ${script}  `), 13 + estSeconds * 5);
+    assert.equal(productAdCreditsFromSeconds(estSeconds), 13 + estSeconds * 5);
+    assert.equal(productAdCostUsd(estSeconds), Number((0.126 + estSeconds * 0.05).toFixed(4)));
+  }
+  assert.equal(productAdCreditsFromSeconds(30), 163);
+  assert.equal(productAdCostUsd(30), 1.626);
 });
 
 test("insufficient credit responses use the stable error code and balances", () => {

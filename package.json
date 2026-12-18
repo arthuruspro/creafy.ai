@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/test-register.mjs --test src/lib/credits.test.ts src/lib/grow/internal-costs.test.ts src/lib/voice-changer-voices.test.ts src/lib/voice-swap-pipeline.test.ts src/lib/ffmpeg-media.test.ts src/app/api/voice-changer-voices/route.test.ts src/app/api/face-swap/route.test.ts"
+    "test": "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/test-register.mjs --test src/lib/credits.test.ts src/lib/grow/internal-costs.test.ts src/lib/voice-changer-voices.test.ts src/lib/voice-swap-pipeline.test.ts src/lib/ffmpeg-media.test.ts src/app/api/voice-changer-voices/route.test.ts src/app/api/face-swap/route.test.ts src/app/api/upload-url/route.test.ts src/app/api/product-ad/route.test.ts src/app/api/video-status/route.test.ts"
   },
   "keywords": [],
   "author": "",

@@ -31,6 +31,13 @@ import { advanceVoiceSwap, type PolledJob } from "../../../lib/voice-swap-pipeli
   voice_swapping → muxa o vídeo com a voz nova (vídeo copiado, áudio aac) e completa
   Um poll concorrente perde o update condicional de pipeline_stage e não avança de novo.
 
+  Product Ad (type product_ad) é um pipeline de duas etapas e é tratado antes do
+  provider, porque a etapa 2 troca provider pra heygen:
+  generating_composite → poll WaveSpeed. Ao completar, um PATCH condicional
+  (pipeline_stage = generating_composite → submitting_video) garante um único
+  POST HeyGen /v3/videos type image. generating_video → poll HeyGen.
+  Falha em qualquer etapa devolve credits_charged uma vez.
+
   Env vars: HEYGEN_API_KEY, WAVESPEED_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 */
 
@@ -269,6 +276,265 @@ async function handleFaceVoiceSwap(videoId: string, video: any) {
   return jsonResponse(result.body, result.statusCode);
 }
 
+function isHttpsUrl(value: string): boolean {
+  if (!value || /\s/.test(value)) return false;
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function rowsFrom(body: unknown): any[] {
+  if (Array.isArray(body)) {
+    return body.filter((row) => row && typeof row === "object" && typeof row.id === "string");
+  }
+  if (body && typeof body === "object" && typeof (body as any).id === "string") return [body];
+  return [];
+}
+
+function productAdProcessing(stage: string, thumbnailUrl?: string | null) {
+  return jsonResponse({
+    status: "processing",
+    pipeline_stage: stage,
+    ...(thumbnailUrl ? { thumbnail_url: thumbnailUrl } : {}),
+  });
+}
+
+async function claimProductAdComposite(videoId: string, compositeImageUrl: string): Promise<"claimed" | "lost" | "error"> {
+  const patchRes = await supabaseFetch(
+    `/rest/v1/videos?id=eq.${encodeURIComponent(videoId)}&pipeline_stage=eq.generating_composite`,
+    {
+      method: "PATCH",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({
+        pipeline_stage: "submitting_video",
+        thumbnail_url: compositeImageUrl,
+        face_swapped_video_url: compositeImageUrl,
+      }),
+    },
+  );
+  if (!patchRes.ok) {
+    console.error("Failed to claim product ad composite:", videoId, patchRes.status);
+    return "error";
+  }
+  const rows = rowsFrom(await patchRes.json().catch(() => null));
+  return rows.length > 0 ? "claimed" : "lost";
+}
+
+async function failProductAd(videoId: string, errorMsg: string, fallbackStage: string) {
+  const saved = await failVideoAndRefundCredits(supabaseFetch, videoId, {
+    status: "failed",
+    pipeline_stage: "failed",
+    error_message: errorMsg,
+  });
+  if (!saved) return productAdProcessing(fallbackStage);
+  return jsonResponse({ status: "failed", error_message: errorMsg });
+}
+
+async function submitProductAdHeyGen(videoId: string, video: any, compositeImageUrl: string) {
+  const script = typeof video.script === "string" ? video.script.trim() : "";
+  const voiceId = typeof video.provider_voice_id === "string" ? video.provider_voice_id.trim() : "";
+  if (!script || !voiceId || !isHttpsUrl(compositeImageUrl)) {
+    return failProductAd(videoId, "Product ad could not start the talking video", "submitting_video");
+  }
+
+  let heygenRes: Response;
+  try {
+    heygenRes = await fetch("https://api.heygen.com/v3/videos", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Api-Key": HEYGEN_API_KEY,
+      },
+      cache: "no-store",
+      body: JSON.stringify({
+        type: "image",
+        image: { type: "url", url: compositeImageUrl },
+        script,
+        voice_id: voiceId,
+        resolution: "1080p",
+        aspect_ratio: "9:16",
+        engine: { type: "heygen-avatar-6-turbo" },
+      }),
+    });
+  } catch (error) {
+    console.error("HeyGen product ad submit threw:", error);
+    return failProductAd(videoId, "Product ad video submit failed", "submitting_video");
+  }
+
+  const heygenData = await heygenRes.json().catch(() => null);
+  const heygenVideoId = typeof heygenData?.data?.video_id === "string" ? heygenData.data.video_id.trim() : "";
+  if (!heygenRes.ok || heygenData?.error || !heygenVideoId) {
+    const raw =
+      heygenData?.error?.message ||
+      heygenData?.error ||
+      heygenData?.message ||
+      "Product ad video submit failed";
+    const errorMsg = String(typeof raw === "string" ? raw : JSON.stringify(raw)).slice(0, 1000);
+    console.error("HeyGen product ad submit failed:", errorMsg);
+    return failProductAd(videoId, errorMsg, "submitting_video");
+  }
+
+  let saved = false;
+  for (let attempt = 0; attempt < 2 && !saved; attempt++) {
+    const patchRes = await supabaseFetch(
+      `/rest/v1/videos?id=eq.${encodeURIComponent(videoId)}&pipeline_stage=eq.submitting_video`,
+      {
+        method: "PATCH",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({
+          provider: "heygen",
+          provider_job_id: heygenVideoId,
+          pipeline_stage: "generating_video",
+        }),
+      },
+    );
+    saved = patchRes.ok && rowsFrom(await patchRes.json().catch(() => null)).length > 0;
+  }
+  if (!saved) {
+    console.error(`HeyGen product ad ${heygenVideoId} was created but the video row was not updated`, videoId);
+    return productAdProcessing("submitting_video", compositeImageUrl);
+  }
+
+  return jsonResponse({
+    status: "processing",
+    pipeline_stage: "generating_video",
+    thumbnail_url: compositeImageUrl,
+  });
+}
+
+async function pollProductAdComposite(videoId: string, video: any) {
+  if (!video.provider_job_id) {
+    return productAdProcessing("generating_composite");
+  }
+  if (!WAVESPEED_API_KEY) {
+    console.error("Missing WAVESPEED_API_KEY for product ad");
+    return jsonResponse({ error: "Server error" }, 500);
+  }
+
+  const resultRes = await fetch(
+    `https://api.wavespeed.ai/api/v3/predictions/${encodeURIComponent(video.provider_job_id)}/result`,
+    {
+      headers: { Authorization: `Bearer ${WAVESPEED_API_KEY}` },
+      cache: "no-store",
+    },
+  );
+  if (!resultRes.ok) {
+    console.error("WaveSpeed product ad status check failed:", resultRes.status);
+    return productAdProcessing("generating_composite");
+  }
+
+  const body = await resultRes.json().catch(() => null);
+  const task = readWaveSpeedTask(body);
+  const wavespeedStatus = typeof task?.status === "string" ? task.status.toLowerCase() : "";
+
+  if (wavespeedStatus === "completed" || wavespeedStatus === "succeeded") {
+    const compositeImageUrl = readOutputUrl(task, body);
+    if (!compositeImageUrl) {
+      console.error(`WaveSpeed job ${video.provider_job_id} completed without an output URL`);
+      return failProductAd(videoId, "Product ad completed without an output URL", "generating_composite");
+    }
+    if (!HEYGEN_API_KEY) {
+      console.error("Missing HEYGEN_API_KEY for product ad");
+      return jsonResponse({ error: "Server error" }, 500);
+    }
+    const claim = await claimProductAdComposite(videoId, compositeImageUrl);
+    if (claim !== "claimed") {
+      return productAdProcessing(claim === "lost" ? "submitting_video" : "generating_composite", compositeImageUrl);
+    }
+    return submitProductAdHeyGen(videoId, video, compositeImageUrl);
+  }
+
+  if (WAVESPEED_FAILURE_STATUSES.has(wavespeedStatus)) {
+    const errorMsg = readWaveSpeedError(task, wavespeedStatus, "Product ad");
+    console.log(`Product ad ${videoId} composite failed: ${errorMsg}`);
+    return failProductAd(videoId, errorMsg, "generating_composite");
+  }
+
+  return productAdProcessing("generating_composite");
+}
+
+async function pollProductAdHeyGen(videoId: string, video: any) {
+  const thumbnailUrl = typeof video.thumbnail_url === "string" ? video.thumbnail_url : null;
+  if (!video.provider_job_id) {
+    return productAdProcessing("generating_video", thumbnailUrl);
+  }
+  if (!HEYGEN_API_KEY) {
+    console.error("Missing HEYGEN_API_KEY for product ad");
+    return jsonResponse({ error: "Server error" }, 500);
+  }
+
+  const heygenRes = await fetch(
+    `https://api.heygen.com/v3/videos/${encodeURIComponent(video.provider_job_id)}`,
+    { headers: { "X-Api-Key": HEYGEN_API_KEY }, cache: "no-store" },
+  );
+  if (!heygenRes.ok) {
+    console.error("HeyGen product ad status check failed:", heygenRes.status);
+    return productAdProcessing("generating_video", thumbnailUrl);
+  }
+
+  const heygenData = await heygenRes.json().catch(() => null);
+  const data = heygenData?.data;
+  const heygenStatus = data?.status;
+
+  if (heygenStatus === "completed") {
+    const videoUrl = typeof data.video_url === "string" ? data.video_url.trim() : "";
+    if (!videoUrl) {
+      return failProductAd(videoId, "Product ad completed without a video URL", "generating_video");
+    }
+    const saved = await updateVideo(videoId, {
+      status: "completed",
+      pipeline_stage: "completed",
+      video_url: videoUrl,
+      completed_at: new Date().toISOString(),
+    });
+    if (!saved) return productAdProcessing("generating_video", thumbnailUrl);
+    console.log(`Product ad ${videoId} completed`);
+    return jsonResponse({
+      status: "completed",
+      pipeline_stage: "completed",
+      video_url: videoUrl,
+      thumbnail_url: thumbnailUrl,
+      duration_seconds: video.duration_seconds,
+    });
+  }
+
+  if (heygenStatus === "failed") {
+    const raw =
+      data.failure_message ||
+      data.failure_code ||
+      (typeof data.error === "string" ? data.error : data.error ? JSON.stringify(data.error) : "Product ad video failed");
+    const errorMsg = String(raw).slice(0, 1000);
+    console.log(`Product ad ${videoId} video failed: ${errorMsg}`);
+    return failProductAd(videoId, errorMsg, "generating_video");
+  }
+
+  return productAdProcessing("generating_video", thumbnailUrl);
+}
+
+async function handleProductAdVideo(videoId: string, video: any) {
+  if (video.status !== "processing") {
+    await refundSettledFailure(videoId, video);
+    return jsonResponse({
+      status: video.status,
+      pipeline_stage: video.pipeline_stage,
+      video_url: video.video_url,
+      thumbnail_url: video.thumbnail_url,
+      duration_seconds: video.duration_seconds,
+      ...(video.status === "failed" ? { error_message: video.error_message } : {}),
+    });
+  }
+
+  if (video.pipeline_stage === "generating_video") {
+    return pollProductAdHeyGen(videoId, video);
+  }
+  if (video.pipeline_stage === "generating_composite") {
+    return pollProductAdComposite(videoId, video);
+  }
+  return productAdProcessing(typeof video.pipeline_stage === "string" ? video.pipeline_stage : "generating_composite", video.thumbnail_url);
+}
+
 async function handleWaveSpeedVideo(videoId: string, video: any) {
   if (video?.type === "face_swap" && video?.voice_swap_enabled === true) {
     return handleFaceVoiceSwap(videoId, video);
@@ -396,6 +662,11 @@ export async function GET(req: NextRequest) {
       return jsonResponse({ error: "Video not found" }, 404);
     }
     const video = videos[0];
+
+    // Product Ad changes provider from wavespeed to heygen between stages.
+    if (video.type === "product_ad") {
+      return handleProductAdVideo(videoId, video);
+    }
 
     if (video.provider === "wavespeed") {
       return handleWaveSpeedVideo(videoId, video);
