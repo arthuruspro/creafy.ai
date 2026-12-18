@@ -368,9 +368,6 @@ export default function PricingPage() {
                         </>
                       )}
                     </button>
-                    {plan.id === "pro" && (
-                      <p className="mt-3 text-[12px] text-[#999] text-center">Extra videos at $1.90 each</p>
-                    )}
                   </div>
                 </div>
               );
