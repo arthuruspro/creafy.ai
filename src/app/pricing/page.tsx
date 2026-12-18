@@ -284,8 +284,8 @@ export default function PricingPage() {
                   "Create your own actor",
                   "Face & body swap",
                   "Product Ad",
-                  "Video Translator",
                   "1000+ AI actors & voices",
+                  "Video Translator",
                   "35+ languages available",
                 ].map((feat, i) => (
                   <li key={i} className="flex items-center gap-3">
