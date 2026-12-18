@@ -1,0 +1,247 @@
+export type VideoCostInput = {
+  user_id: string | null;
+  provider: string | null;
+  type: string | null;
+  duration_seconds: number | string | null;
+  estimated_cost_usd: number | string | null;
+};
+
+export type PaymentCostInput = {
+  user_id: string | null;
+  amount_cents: number | string | null;
+  refunded_cents: number | string | null;
+  currency: string | null;
+};
+
+export type ProviderSlice = {
+  videos: number;
+  cost_brl: number;
+};
+
+export type InternalCostUser = {
+  user_id: string;
+  email: string | null;
+  videos_count: number;
+  providers: Record<string, ProviderSlice>;
+  total_cost_usd: number;
+  total_cost_brl: number;
+  revenue_brl: number;
+  margin_brl: number;
+};
+
+export type InternalCostProvider = {
+  provider: string;
+  label: string;
+  videos_count: number;
+  total_seconds: number;
+  cost_usd: number;
+  cost_brl: number;
+};
+
+const LABELS: Record<string, string> = {
+  wavespeed: "WaveSpeedAI",
+  heygen: "HeyGen",
+  elevenlabs: "ElevenLabs",
+  fal: "fal.ai",
+};
+
+function num(value: number | string | null | undefined): number {
+  const parsed = typeof value === "number" ? value : Number(value ?? 0);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
+function text(value: string | null | undefined): string {
+  return (value || "").trim().toLowerCase();
+}
+
+export function canonicalProvider(provider: string | null | undefined, type: string | null | undefined): string {
+  const name = text(provider);
+  const kind = text(type);
+  if (name === "wavespeed") return "wavespeed";
+  if (name === "elevenlabs" || name === "eleven_labs") return "elevenlabs";
+  if (name === "fal" || name === "fal.ai" || name === "falai") return "fal";
+  if (name === "heygen" || kind === "talking_photo") return "heygen";
+  if (kind === "face_swap") return "wavespeed";
+  return name || kind || "other";
+}
+
+export function providerLabel(provider: string): string {
+  return LABELS[provider] || provider;
+}
+
+function storedUsd(value: number | string | null | undefined): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const parsed = num(value);
+  if (!Number.isFinite(parsed)) return null;
+  return Math.max(0, parsed);
+}
+
+export function resolveVideoCost(row: VideoCostInput): { provider: string; seconds: number; costUsd: number } {
+  const provider = canonicalProvider(row.provider, row.type);
+  const duration = num(row.duration_seconds);
+  const hasDuration = row.duration_seconds !== null && row.duration_seconds !== undefined && row.duration_seconds !== "" && duration > 0;
+  const stored = storedUsd(row.estimated_cost_usd);
+  const wavespeed = provider === "wavespeed";
+  const heygen = provider === "heygen";
+
+  if (stored !== null) {
+    return { provider, seconds: hasDuration ? duration : 0, costUsd: stored };
+  }
+  if (wavespeed) {
+    const seconds = hasDuration ? duration : 30;
+    return { provider, seconds, costUsd: seconds * 0.01 };
+  }
+  if (heygen) {
+    return { provider, seconds: hasDuration ? duration : 0, costUsd: 0.25 };
+  }
+  return { provider, seconds: hasDuration ? duration : 0, costUsd: 0 };
+}
+
+function currencyCode(value: string | null | undefined): string {
+  const code = (value || "").trim().toUpperCase();
+  return code || "USD";
+}
+
+function netBrlCents(payment: PaymentCostInput, rate: number, unknown: Set<string>): number {
+  const amount = Math.max(0, Math.round(num(payment.amount_cents)));
+  const refunded = Math.max(0, Math.round(num(payment.refunded_cents)));
+  const net = amount - refunded;
+  const currency = currencyCode(payment.currency);
+  if (currency === "BRL") return net;
+  if (currency === "USD") return Math.round(net * rate);
+  unknown.add(currency);
+  return net;
+}
+
+type UserBucket = {
+  user_id: string;
+  videos_count: number;
+  seconds: number;
+  costUsd: number;
+  providers: Map<string, { videos: number; seconds: number; costUsd: number }>;
+  revenueCents: number;
+};
+
+export function buildInternalCosts(input: {
+  videos: VideoCostInput[];
+  payments: PaymentCostInput[];
+  emails: Map<string, string>;
+  usdBrlRate: number;
+  range: string;
+  since: string;
+  until: string;
+}) {
+  const unknown = new Set<string>();
+  const users = new Map<string, UserBucket>();
+  const providers = new Map<string, { videos: number; seconds: number; costUsd: number }>();
+
+  function userBucket(userId: string): UserBucket {
+    const found = users.get(userId);
+    if (found) return found;
+    const created: UserBucket = {
+      user_id: userId,
+      videos_count: 0,
+      seconds: 0,
+      costUsd: 0,
+      providers: new Map(),
+      revenueCents: 0,
+    };
+    users.set(userId, created);
+    return created;
+  }
+
+  for (const video of input.videos) {
+    const userId = (video.user_id || "").trim();
+    if (!userId) continue;
+    const cost = resolveVideoCost(video);
+    const bucket = userBucket(userId);
+    bucket.videos_count += 1;
+    bucket.seconds += cost.seconds;
+    bucket.costUsd += cost.costUsd;
+    const slice = bucket.providers.get(cost.provider) || { videos: 0, seconds: 0, costUsd: 0 };
+    slice.videos += 1;
+    slice.seconds += cost.seconds;
+    slice.costUsd += cost.costUsd;
+    bucket.providers.set(cost.provider, slice);
+
+    const provider = providers.get(cost.provider) || { videos: 0, seconds: 0, costUsd: 0 };
+    provider.videos += 1;
+    provider.seconds += cost.seconds;
+    provider.costUsd += cost.costUsd;
+    providers.set(cost.provider, provider);
+  }
+
+  for (const payment of input.payments) {
+    const userId = (payment.user_id || "").trim();
+    if (!userId || !users.has(userId)) continue;
+    userBucket(userId).revenueCents += netBrlCents(payment, input.usdBrlRate, unknown);
+  }
+
+  const rate = input.usdBrlRate;
+  const byUser: InternalCostUser[] = [...users.values()].map((bucket) => {
+    const totalCostUsd = round4(bucket.costUsd);
+    const totalCostBrl = round2(totalCostUsd * rate);
+    const revenueBrl = round2(bucket.revenueCents / 100);
+    const providerRecord: Record<string, ProviderSlice> = {};
+    for (const [provider, slice] of bucket.providers) {
+      providerRecord[provider] = {
+        videos: slice.videos,
+        cost_brl: round2(slice.costUsd * rate),
+      };
+    }
+    const email = input.emails.get(bucket.user_id)?.trim() || null;
+    return {
+      user_id: bucket.user_id,
+      email,
+      videos_count: bucket.videos_count,
+      providers: providerRecord,
+      total_cost_usd: totalCostUsd,
+      total_cost_brl: totalCostBrl,
+      revenue_brl: revenueBrl,
+      margin_brl: round2(revenueBrl - totalCostBrl),
+    };
+  });
+  byUser.sort((a, b) => b.total_cost_brl - a.total_cost_brl || b.total_cost_usd - a.total_cost_usd || (a.email || a.user_id).localeCompare(b.email || b.user_id));
+
+  const byProvider: InternalCostProvider[] = [...providers.entries()].map(([provider, slice]) => {
+    const costUsd = round4(slice.costUsd);
+    return {
+      provider,
+      label: providerLabel(provider),
+      videos_count: slice.videos,
+      total_seconds: Math.round(slice.seconds),
+      cost_usd: costUsd,
+      cost_brl: round2(costUsd * rate),
+    };
+  });
+  byProvider.sort((a, b) => b.cost_brl - a.cost_brl || b.videos_count - a.videos_count || a.label.localeCompare(b.label));
+
+  const totalCostUsd = round4(byUser.reduce((sum, user) => sum + user.total_cost_usd, 0));
+  const totalCostBrl = round2(totalCostUsd * rate);
+  const videosCount = byUser.reduce((sum, user) => sum + user.videos_count, 0);
+
+  return {
+    range: input.range,
+    timezone: "America/Sao_Paulo",
+    since: input.since,
+    until: input.until,
+    totals: {
+      videos_count: videosCount,
+      total_cost_usd: totalCostUsd,
+      total_cost_brl: totalCostBrl,
+      avg_cost_per_user_brl: byUser.length > 0 ? round2(totalCostBrl / byUser.length) : 0,
+      usd_brl_rate: rate,
+    },
+    by_provider: byProvider,
+    by_user: byUser,
+    warnings: [...unknown].map((code) => `Moeda ${code} sem taxa de conversão; a receita foi somada como se fosse BRL.`),
+  };
+}

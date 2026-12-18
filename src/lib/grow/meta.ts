@@ -8,7 +8,9 @@ export type MetaInsight = {
   ad_name: string;
   spend: number;
   impressions: number;
+  clicks: number;
   link_clicks: number;
+  initiate_checkouts: number;
   video_3s_views: number;
   thruplays: number;
 };
@@ -38,6 +40,36 @@ function actionValue(raw: unknown, actionType?: string): number {
   return 0;
 }
 
+function integerCount(value: unknown): number {
+  const n = Number(value || 0);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(n);
+}
+
+const INITIATE_CHECKOUT_ACTIONS = [
+  "omni_initiated_checkout",
+  "offsite_conversion.fb_pixel_initiate_checkout",
+  "initiate_checkout",
+] as const;
+
+// Meta often returns the same checkout in several action types. Keep one, in this order.
+export function initiateCheckoutsFromActions(raw: unknown): number {
+  if (!Array.isArray(raw)) return 0;
+  const found = new Map<string, number>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as { action_type?: unknown; value?: unknown };
+    const type = typeof row.action_type === "string" ? row.action_type : "";
+    if (!type || found.has(type)) continue;
+    found.set(type, integerCount(row.value));
+  }
+  for (const type of INITIATE_CHECKOUT_ACTIONS) {
+    const value = found.get(type);
+    if (value !== undefined) return value;
+  }
+  return 0;
+}
+
 export function parseInsightRow(raw: unknown): MetaInsight | null {
   if (!raw || typeof raw !== "object") return null;
   const row = raw as Record<string, unknown>;
@@ -54,7 +86,9 @@ export function parseInsightRow(raw: unknown): MetaInsight | null {
     ad_name: asText(row.ad_name),
     spend: Math.round(Math.max(0, asNumber(row.spend)) * 10000) / 10000,
     impressions: Math.max(0, Math.round(asNumber(row.impressions))),
+    clicks: integerCount(row.clicks),
     link_clicks: actionValue(row.actions, "link_click"),
+    initiate_checkouts: initiateCheckoutsFromActions(row.actions),
     video_3s_views: actionValue(row.actions, "video_view"),
     thruplays: actionValue(row.video_thruplay_watched_actions),
   };

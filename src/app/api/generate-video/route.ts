@@ -60,6 +60,13 @@ async function callHeygenCreateVideo(body: object) {
   return { heygenRes, heygenData };
 }
 
+// Estimate only. HeyGen bills about $0.50/min; speech is ~2.5 words/sec, with a $0.10 floor.
+function estimateHeygenCostUsd(script: string): number {
+  const words = script.trim().split(/\s+/).filter(Boolean).length;
+  const usd = (words / 2.5 / 60) * 0.5;
+  return Number(Math.max(0.1, usd).toFixed(4));
+}
+
 function isAvatar6Engine(engineType: string | null): boolean {
   return engineType === "heygen-avatar-6" || engineType === "heygen-avatar-6-turbo";
 }
@@ -259,13 +266,16 @@ export async function POST(req: NextRequest) {
     console.log(`HeyGen job created: ${providerJobId}`);
 
     // 6. Inserir video no Supabase
+    const trimmedScript = script.trim();
     const videoRow: any = {
       user_id: userId,
-      script: script.trim(),
+      script: trimmedScript,
       status: "processing",
+      provider: "heygen",
       provider_job_id: providerJobId,
       provider_avatar_id: avatarProviderIdToUse,
       provider_voice_id: voiceProviderIdToUse,
+      estimated_cost_usd: estimateHeygenCostUsd(trimmedScript),
     };
     if (avatarDbId) videoRow.avatar_id = avatarDbId;
     if (voiceDbId) videoRow.voice_id = voiceDbId;

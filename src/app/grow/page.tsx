@@ -3,7 +3,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 type RangeKey = "today" | "yesterday" | "7d" | "30d" | "max";
-type TabKey = "campaigns" | "adsets" | "ads" | "accounts";
+type TabKey = "campaigns" | "adsets" | "ads" | "accounts" | "costs";
 type AccountStatus = "active" | "paused" | "banned" | "archived";
 
 type Money = {
@@ -14,6 +14,8 @@ type Money = {
   profit_brl: number;
   roas: number | null;
   cpa_brl: number | null;
+  cpc_brl: number | null;
+  cpi_brl: number | null;
   sales: number;
 };
 
@@ -28,7 +30,9 @@ type BreakdownRow = Money & {
   adset_name: string;
   ad_id: string;
   ad_name: string;
+  clicks: number;
   link_clicks: number;
+  initiate_checkouts: number;
 };
 
 type Summary = {
@@ -45,6 +49,8 @@ type Summary = {
     spend_by_currency: Record<string, number>;
     gross_by_currency: Record<string, number>;
     refunds_by_currency: Record<string, number>;
+    clicks: number;
+    initiate_checkouts: number;
   };
   attributed: Money;
   unattributed: Money & { payments: number };
@@ -89,6 +95,37 @@ type SyncResult = {
   }[];
 };
 
+type CostProviderSlice = { videos: number; cost_brl: number };
+
+type InternalCosts = {
+  totals: {
+    videos_count: number;
+    total_cost_usd: number;
+    total_cost_brl: number;
+    avg_cost_per_user_brl: number;
+    usd_brl_rate: number;
+  };
+  by_provider: {
+    provider: string;
+    label: string;
+    videos_count: number;
+    total_seconds: number;
+    cost_usd: number;
+    cost_brl: number;
+  }[];
+  by_user: {
+    user_id: string;
+    email: string | null;
+    videos_count: number;
+    providers: Record<string, CostProviderSlice>;
+    total_cost_usd: number;
+    total_cost_brl: number;
+    revenue_brl: number;
+    margin_brl: number;
+  }[];
+  warnings?: string[];
+};
+
 type BackfillResult = {
   paid_sessions: number;
   inserted: number;
@@ -113,6 +150,7 @@ const TABS: { id: TabKey; label: string }[] = [
   { id: "adsets", label: "Conjuntos" },
   { id: "ads", label: "Anúncios" },
   { id: "accounts", label: "Contas Meta" },
+  { id: "costs", label: "Custos Internos (APIs)" },
 ];
 
 const MONTHS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
@@ -132,6 +170,15 @@ function formatUsdBrl(rate: number): string {
 
 function roas(value: number | null): string {
   return value === null ? "—" : `${value.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}x`;
+}
+
+function moneyOrDash(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value) || value === 0) return "—";
+  return money(value);
+}
+
+function usd(value: number): string {
+  return `US$ ${value.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function statusClass(status: string | null): string {
@@ -154,6 +201,8 @@ export default function GrowPage() {
   const [range, setRange] = useState<RangeKey>("7d");
   const [tab, setTab] = useState<TabKey>("campaigns");
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [costs, setCosts] = useState<InternalCosts | null>(null);
+  const [costsError, setCostsError] = useState("");
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -195,15 +244,16 @@ export default function GrowPage() {
     setLoading(true);
     setError("");
     try {
-      const [summaryRes, accountsRes] = await Promise.all([
+      const [summaryRes, accountsRes, costsRes] = await Promise.all([
         fetch(`/api/grow/summary?range=${range}`),
         fetch("/api/grow/accounts"),
+        fetch(`/api/grow/internal-costs?range=${range}`),
       ]);
-      if (summaryRes.status === 401 || accountsRes.status === 401) {
+      if (summaryRes.status === 401 || accountsRes.status === 401 || costsRes.status === 401) {
         setGate("login");
         return;
       }
-      if (summaryRes.status === 503 || accountsRes.status === 503) {
+      if (summaryRes.status === 503 || accountsRes.status === 503 || costsRes.status === 503) {
         setGate("unavailable");
         return;
       }
@@ -213,6 +263,13 @@ export default function GrowPage() {
       const accountsJson = (await accountsRes.json()) as { accounts: Account[] };
       setSummary(summaryJson);
       setAccounts(accountsJson.accounts);
+      if (costsRes.ok) {
+        setCosts((await costsRes.json()) as InternalCosts);
+        setCostsError("");
+      } else {
+        setCosts(null);
+        setCostsError(await readError(costsRes));
+      }
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "Falha ao carregar");
     } finally {
@@ -308,6 +365,8 @@ export default function GrowPage() {
   async function logout() {
     await fetch("/api/grow/auth", { method: "DELETE" });
     setSummary(null);
+    setCosts(null);
+    setCostsError("");
     setAccounts([]);
     setCampaignStatus({});
     setStatusReady(false);
@@ -613,13 +672,15 @@ export default function GrowPage() {
 
         {kpis && (
           <>
-            <section className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-4">
+            <section className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
               <Kpi label="Gasto" value={money(kpis.spend_brl)} detail={currencyDetail(kpis.spend_by_currency)} />
               <Kpi label="Faturamento Líquido" value={money(kpis.net_brl)} detail={`Bruto ${money(kpis.gross_brl)} · Reembolsos ${money(kpis.refunds_brl)}`} accent />
               <Kpi label="Lucro" value={money(kpis.profit_brl)} detail="Líquido − gasto" tone={kpis.profit_brl >= 0 ? "good" : "bad"} />
               <Kpi label="ROAS Real" value={roas(kpis.roas)} detail={`Atribuído ${roas(summary.attributed.roas)}`} />
               <Kpi label="CPA Real" value={kpis.cpa_brl === null ? "—" : money(kpis.cpa_brl)} detail={summary.attributed.cpa_brl === null ? "Sem venda atribuída" : `Atribuído ${money(summary.attributed.cpa_brl)}`} />
               <Kpi label="Vendas Reais" value={String(kpis.sales)} detail={`${summary.attribution.ad_id + summary.attribution.fallback} com anúncio · ${summary.attribution.none} sem`} />
+              <Kpi label="CPC" value={moneyOrDash(kpis.cpc_brl)} detail={kpis.clicks > 0 ? `${kpis.clicks.toLocaleString("pt-BR")} cliques` : "Sem cliques no período"} />
+              <Kpi label="CPI (Init. Checkout)" value={moneyOrDash(kpis.cpi_brl)} detail={kpis.initiate_checkouts > 0 ? `${kpis.initiate_checkouts.toLocaleString("pt-BR")} initiate checkouts` : "Sem initiate checkout"} />
             </section>
             <p className="text-[12px] text-[#999] mb-6">
               Valores em BRL, com USD convertido pela taxa {summary.usd_brl ? formatUsdBrl(summary.usd_brl.rate) : summary.usd_brl_rate.toLocaleString("pt-BR")}{summary.usd_brl?.isFallback ? " (estimada)" : " (ao vivo)"}. Reembolsos acompanham a data do pagamento. Junção principal por ad_id; vendas antigas usam utm_campaign, utm_content e utm_term.
@@ -645,15 +706,17 @@ export default function GrowPage() {
 
         {tab === "campaigns" && statusHint && <p className="mb-3 text-[12px] text-amber-700">{statusHint}</p>}
 
-        {tab !== "accounts" ? (
+        {tab === "costs" ? (
+          <InternalCostsPanel data={costs} error={costsError} loading={loading} />
+        ) : tab !== "accounts" ? (
           <section className="w-full max-w-full overflow-x-auto rounded-2xl border border-gray-100 bg-white shadow-sm">
-            <table className={`w-full ${tab === "campaigns" ? "min-w-[1040px]" : "min-w-[860px]"}`}>
+            <table className={`w-full ${tab === "campaigns" ? "min-w-[1240px]" : "min-w-[1080px]"}`}>
               <thead>
                 <tr className="border-b border-gray-100 text-left">
                   {tab === "campaigns" && (
                     <th className="w-[168px] px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-[#999]">Status</th>
                   )}
-                  {["Nome", "Gasto", "Líquido", "Lucro", "ROAS", "CPA", "Vendas", "Cliques"].map((label) => (
+                  {["Nome", "Gasto", "Líquido", "Lucro", "ROAS", "CPA", "Vendas", "Cliques", "CPC", "CPI (Init. Checkout)"].map((label) => (
                     <th key={label} className="px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-[#999]">{label}</th>
                   ))}
                 </tr>
@@ -688,11 +751,13 @@ export default function GrowPage() {
                     <td className="px-4 py-3 text-[14px]">{row.cpa_brl === null ? "—" : money(row.cpa_brl)}</td>
                     <td className="px-4 py-3 text-[14px]">{row.sales}</td>
                     <td className="px-4 py-3 text-[14px] text-[#555]">{row.link_clicks.toLocaleString("pt-BR")}</td>
+                    <td className="px-4 py-3 text-[14px]">{moneyOrDash(row.cpc_brl)}</td>
+                    <td className="px-4 py-3 text-[14px]">{moneyOrDash(row.cpi_brl)}</td>
                   </tr>
                 ))}
                 {rows.length === 0 && (
                   <tr>
-                    <td colSpan={tab === "campaigns" ? 9 : 8} className="px-4 py-10 text-center text-[14px] text-[#999]">Nenhum gasto ou venda neste período.</td>
+                    <td colSpan={tab === "campaigns" ? 11 : 10} className="px-4 py-10 text-center text-[14px] text-[#999]">Nenhum gasto ou venda neste período.</td>
                   </tr>
                 )}
               </tbody>
@@ -875,6 +940,103 @@ function CampaignStatusSwitch({
       )}
     </div>
   );
+}
+
+function InternalCostsPanel({ data, error, loading }: { data: InternalCosts | null; error: string; loading: boolean }) {
+  const labels = new Map((data?.by_provider || []).map((row) => [row.provider, row.label]));
+  return (
+    <section className="grid gap-4">
+      <div>
+        <h2 className="text-[16px] font-extrabold text-[#1a1a1a]">Custos Internos (APIs)</h2>
+        <p className="mt-1 max-w-3xl text-[12px] leading-relaxed text-[#888]">
+          Custo das APIs de vídeo no período, em BRL pela taxa USD/BRL do topo. Receita e margem usam os pagamentos desse mesmo período. HeyGen novo é estimado pelo roteiro (~2,5 palavras/s, US$ 0,50/min, mínimo US$ 0,10). WaveSpeedAI é US$ 0,01/s. Linhas antigas sem custo salvo usam US$ 0,25 no HeyGen e, na WaveSpeed, a duração salva ou 30s.
+        </p>
+      </div>
+      {loading && !data && <p className="text-[13px] text-[#999]">Carregando custos…</p>}
+      {error && <p className="text-[13px] text-red-600">{error}</p>}
+      {data && (
+        <>
+          {(data.warnings || []).map((warning) => (
+            <p key={warning} className="text-[13px] text-amber-700">{warning}</p>
+          ))}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <Kpi label="Custo total de APIs" value={money(data.totals.total_cost_brl)} detail={usd(data.totals.total_cost_usd)} />
+            <Kpi label="Custo médio por usuário" value={money(data.totals.avg_cost_per_user_brl)} detail="Usuários com vídeo no período" />
+            <Kpi label="Total de vídeos gerados" value={data.totals.videos_count.toLocaleString("pt-BR")} detail="No período selecionado" />
+          </div>
+
+          <div className="w-full max-w-full overflow-x-auto rounded-2xl border border-gray-100 bg-white shadow-sm">
+            <table className="w-full min-w-[640px]">
+              <caption className="px-4 py-3 text-left text-[13px] font-semibold text-[#1a1a1a]">Gastos por API</caption>
+              <thead>
+                <tr className="border-b border-gray-100 text-left">
+                  {["API", "Vídeos", "Segundos", "Custo US$", "Custo R$"].map((label) => (
+                    <th key={label} className="px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-[#999]">{label}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {data.by_provider.map((row) => (
+                  <tr key={row.provider} className="border-b border-gray-50">
+                    <td className="px-4 py-3 text-[14px] font-medium text-[#1a1a1a]">{row.label}</td>
+                    <td className="px-4 py-3 text-[14px]">{row.videos_count.toLocaleString("pt-BR")}</td>
+                    <td className="px-4 py-3 text-[14px]">{row.total_seconds.toLocaleString("pt-BR")}</td>
+                    <td className="px-4 py-3 text-[14px]">{usd(row.cost_usd)}</td>
+                    <td className="px-4 py-3 text-[14px] font-semibold">{money(row.cost_brl)}</td>
+                  </tr>
+                ))}
+                {data.by_provider.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-10 text-center text-[14px] text-[#999]">Nenhum vídeo gerado neste período.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="w-full max-w-full overflow-x-auto rounded-2xl border border-gray-100 bg-white shadow-sm">
+            <table className="w-full min-w-[860px]">
+              <caption className="px-4 py-3 text-left text-[13px] font-semibold text-[#1a1a1a]">Gastos por Usuário</caption>
+              <thead>
+                <tr className="border-b border-gray-100 text-left">
+                  {["Usuário", "Vídeos", "Por API", "Total API R$", "Receita R$", "Margem R$"].map((label) => (
+                    <th key={label} className="px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-[#999]">{label}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {data.by_user.map((row) => (
+                  <tr key={row.user_id} className="border-b border-gray-50 align-top">
+                    <td className="px-4 py-3">
+                      <div className="max-w-[240px] truncate text-[14px] font-medium text-[#1a1a1a]">{row.email || "Sem e-mail"}</div>
+                      <div className="max-w-[240px] truncate text-[11px] text-[#999]">{row.user_id}</div>
+                    </td>
+                    <td className="px-4 py-3 text-[14px]">{row.videos_count.toLocaleString("pt-BR")}</td>
+                    <td className="px-4 py-3 text-[13px] text-[#555]">{providerCostBreakdown(row.providers, labels)}</td>
+                    <td className="px-4 py-3 text-[14px] font-semibold">{money(row.total_cost_brl)}</td>
+                    <td className="px-4 py-3 text-[14px]">{money(row.revenue_brl)}</td>
+                    <td className={`px-4 py-3 text-[14px] font-semibold ${row.margin_brl >= 0 ? "text-emerald-700" : "text-red-600"}`}>{money(row.margin_brl)}</td>
+                  </tr>
+                ))}
+                {data.by_user.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-10 text-center text-[14px] text-[#999]">Nenhum usuário com vídeo neste período.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function providerCostBreakdown(providers: Record<string, CostProviderSlice>, labels: Map<string, string>): string {
+  const parts = Object.entries(providers)
+    .sort((a, b) => b[1].cost_brl - a[1].cost_brl || a[0].localeCompare(b[0]))
+    .map(([key, value]) => `${labels.get(key) || key} ${money(value.cost_brl)}`);
+  return parts.join(" · ") || "—";
 }
 
 function currencyDetail(values: Record<string, number>): string {

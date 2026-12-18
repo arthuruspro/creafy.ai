@@ -32,6 +32,7 @@ const INSIGHT_FIELDS = [
   "ad_name",
   "spend",
   "impressions",
+  "clicks",
   "actions",
   "video_thruplay_watched_actions",
 ].join(",");
@@ -47,7 +48,9 @@ function mergeInsights(rows: MetaInsight[]): MetaInsight[] {
     }
     prev.spend = Math.round((prev.spend + row.spend) * 10000) / 10000;
     prev.impressions += row.impressions;
+    prev.clicks += row.clicks;
     prev.link_clicks += row.link_clicks;
+    prev.initiate_checkouts += row.initiate_checkouts;
     prev.video_3s_views += row.video_3s_views;
     prev.thruplays += row.thruplays;
     if (row.campaign_name) prev.campaign_name = row.campaign_name;
@@ -107,7 +110,9 @@ async function upsertInsights(account: AdAccount, insights: MetaInsight[]): Prom
     spend: insight.spend,
     currency: (account.currency || "BRL").toUpperCase(),
     impressions: insight.impressions,
+    clicks: insight.clicks,
     link_clicks: insight.link_clicks,
+    initiate_checkouts: insight.initiate_checkouts,
     video_3s_views: insight.video_3s_views,
     thruplays: insight.thruplays,
     updated_at: updatedAt,
