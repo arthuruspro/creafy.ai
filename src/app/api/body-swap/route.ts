@@ -8,6 +8,7 @@ import {
   creditsToUsd,
   insufficientCreditsPayload,
 } from "../../../lib/credits";
+import { bodySwapProviderPrompt } from "../../../lib/body-swap-prompt";
 import { isVoiceChangerVoiceId } from "../../../lib/voice-changer-voices";
 
 /*
@@ -33,7 +34,9 @@ import { isVoiceChangerVoiceId } from "../../../lib/voice-changer-voices";
   4. Com voz, target_voice_id tem que ser um dos 41 presets.
   5. Checa assinatura e debita antes da WaveSpeed.
      Sem voz: 12 créditos/s. Com voz: 12 créditos/s + ceil(segundos × 0,4) + max(3, segundos).
-  6. Gera URLs de leitura de 1h e chama o replace uma vez (o mesmo body de sempre).
+  6. Gera URLs de leitura de 1h e chama o replace uma vez.
+     Sem prompt do cliente, manda a instrução padrão de identidade (rosto e cabelo
+     da foto; movimento, câmera e fundo do vídeo). Um prompt enviado substitui essa instrução.
   7. Se a WaveSpeed ou o insert falhar, devolve os créditos. Senão grava videos.credits_charged.
      Com voz, pipeline_stage começa em body_swapping. video-status segue com o voice changer e o LatentSync.
 
@@ -295,8 +298,8 @@ export async function POST(req: NextRequest) {
       resolution: "1080p",
       save_audio: true,
       ignore_audio: false,
+      prompt: bodySwapProviderPrompt(promptResult.prompt),
     };
-    if (promptResult.prompt) wavespeedBody.prompt = promptResult.prompt;
 
     const wavespeedRes = await fetch(WAVESPEED_BODY_SWAP_URL, {
       method: "POST",

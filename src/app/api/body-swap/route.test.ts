@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { DEFAULT_BODY_SWAP_PROMPT } from "../../../lib/body-swap-prompt.ts";
 
 process.env.WAVESPEED_API_KEY = "test-wavespeed";
 process.env.SUPABASE_URL = "https://supabase.example";
@@ -87,10 +88,13 @@ test("POST /api/body-swap keeps body-only billing and prices optional voice plus
   assert.equal(inserted(calls).estimated_cost_usd, 1.2);
   assert.equal(inserted(calls).voice_swap_enabled, undefined);
   assert.equal(inserted(calls).type, "body_swap");
-  assert.deepEqual(Object.keys(replaceBody(calls)).sort(), ["ignore_audio", "images", "resolution", "save_audio", "video"]);
+  assert.deepEqual(Object.keys(replaceBody(calls)).sort(), ["ignore_audio", "images", "prompt", "resolution", "save_audio", "video"]);
   assert.equal(replaceBody(calls).resolution, "1080p");
   assert.equal(replaceBody(calls).save_audio, true);
   assert.equal(replaceBody(calls).ignore_audio, false);
+  assert.equal(replaceBody(calls).prompt, DEFAULT_BODY_SWAP_PROMPT);
+  assert.match(replaceBody(calls).prompt, /hair color, hair length, and hairstyle/);
+  assert.match(replaceBody(calls).prompt, /Preserve the source motion, camera, timing, and background/);
 
   calls = installFetch("ok");
   res = await POST(post({ voice_swap_enabled: false, target_voice_id: "not-a-voice", duration_seconds: 120, prompt: "keep the jacket" }));
@@ -100,6 +104,11 @@ test("POST /api/body-swap keeps body-only billing and prices optional voice plus
   assert.equal(inserted(calls).estimated_cost_usd, 14.4);
   assert.equal(inserted(calls).voice_swap_enabled, undefined);
   assert.equal(replaceBody(calls).prompt, "keep the jacket");
+
+  calls = installFetch("ok");
+  res = await POST(post({ prompt: "   " }));
+  assert.equal(res.status, 200);
+  assert.equal(replaceBody(calls).prompt, DEFAULT_BODY_SWAP_PROMPT);
 
   calls = installFetch("ok");
   res = await POST(post({ voice_swap_enabled: true, target_voice_id: "Alicia", duration_seconds: 10 }));
@@ -112,7 +121,7 @@ test("POST /api/body-swap keeps body-only billing and prices optional voice plus
   assert.equal(inserted(calls).pipeline_stage, "body_swapping");
   assert.equal(inserted(calls).credits_charged, 134);
   assert.equal(inserted(calls).estimated_cost_usd, 1.34);
-  assert.deepEqual(Object.keys(replaceBody(calls)).sort(), ["ignore_audio", "images", "resolution", "save_audio", "video"]);
+  assert.equal(replaceBody(calls).prompt, DEFAULT_BODY_SWAP_PROMPT);
 
   calls = installFetch("ok");
   res = await POST(post({ voice_swap_enabled: true, target_voice_id: "Sarah", duration_seconds: 1 }));
