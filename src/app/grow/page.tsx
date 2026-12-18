@@ -35,6 +35,12 @@ type Summary = {
   since: string;
   until: string;
   usd_brl_rate: number;
+  usd_brl?: {
+    rate: number;
+    source: string;
+    updatedAt: string;
+    isFallback: boolean;
+  };
   kpis: Money & {
     spend_by_currency: Record<string, number>;
     gross_by_currency: Record<string, number>;
@@ -111,6 +117,10 @@ function money(value: number): string {
   return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value);
 }
 
+function formatUsdBrl(rate: number): string {
+  return rate.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 function roas(value: number | null): string {
   return value === null ? "—" : `${value.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}x`;
 }
@@ -133,9 +143,6 @@ export default function GrowPage() {
   const [loginError, setLoginError] = useState("");
   const [loggingIn, setLoggingIn] = useState(false);
   const [range, setRange] = useState<RangeKey>("7d");
-  const [rateInput, setRateInput] = useState("5.80");
-  const [rate, setRate] = useState(5.8);
-  const [rateReady, setRateReady] = useState(false);
   const [tab, setTab] = useState<TabKey>("campaigns");
   const [summary, setSummary] = useState<Summary | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -149,27 +156,6 @@ export default function GrowPage() {
   const [form, setForm] = useState({ label: "", ad_account_id: "", access_token: "", currency: "BRL", timezone: "America/Sao_Paulo" });
   const [savingAccount, setSavingAccount] = useState(false);
   const [tokenDrafts, setTokenDrafts] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    const saved = localStorage.getItem("creafy_grow_usd_brl");
-    const parsed = Number(saved);
-    if (saved && parsed > 0 && parsed <= 100) {
-      setRate(parsed);
-      setRateInput(parsed.toLocaleString("en-US", { useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-    }
-    setRateReady(true);
-  }, []);
-
-  useEffect(() => {
-    if (!rateReady) return;
-    const parsed = Number(rateInput.replace(",", "."));
-    if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100) return;
-    const timer = window.setTimeout(() => {
-      setRate(parsed);
-      localStorage.setItem("creafy_grow_usd_brl", String(parsed));
-    }, 400);
-    return () => window.clearTimeout(timer);
-  }, [rateInput, rateReady]);
 
   useEffect(() => {
     let cancelled = false;
@@ -193,7 +179,7 @@ export default function GrowPage() {
     setError("");
     try {
       const [summaryRes, accountsRes] = await Promise.all([
-        fetch(`/api/grow/summary?range=${range}&usd_brl=${rate}`),
+        fetch(`/api/grow/summary?range=${range}`),
         fetch("/api/grow/accounts"),
       ]);
       if (summaryRes.status === 401 || accountsRes.status === 401) {
@@ -215,7 +201,7 @@ export default function GrowPage() {
     } finally {
       setLoading(false);
     }
-  }, [range, rate]);
+  }, [range]);
 
   useEffect(() => {
     if (gate === "app") void load();
@@ -420,15 +406,25 @@ export default function GrowPage() {
   return (
     <div lang="pt-BR" className="min-h-screen overflow-x-hidden bg-[#F6F6F8]">
       <header className="bg-white border-b border-gray-100">
-        <div className="max-w-7xl mx-auto px-5 py-4 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-5 py-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <span className="w-8 h-8 bg-[#1a1a1a] rounded-lg flex items-center justify-center text-white text-[16px] font-extrabold">C</span>
             <span className="text-[20px] font-extrabold text-[#1a1a1a] tracking-tight">creafy</span>
             <span className="text-[13px] text-[#999]">grow</span>
           </div>
-          <button type="button" onClick={() => void logout()} className="text-[13px] text-[#999] hover:text-[#1a1a1a] cursor-pointer">
-            Sair
-          </button>
+          <div className="flex items-center gap-3">
+            {summary?.usd_brl && (
+              <span
+                className="whitespace-nowrap rounded-full border border-gray-200 bg-[#F6F6F8] px-3 py-1 text-[12px] font-medium text-[#555]"
+                title={summary.usd_brl.isFallback ? "Cotações ao vivo indisponíveis. Taxa de reserva." : `Fonte: ${summary.usd_brl.source}`}
+              >
+                USD/BRL R$ {formatUsdBrl(summary.usd_brl.rate)} ({summary.usd_brl.isFallback ? "estimada" : "ao vivo"})
+              </span>
+            )}
+            <button type="button" onClick={() => void logout()} className="text-[13px] text-[#999] hover:text-[#1a1a1a] cursor-pointer">
+              Sair
+            </button>
+          </div>
         </div>
       </header>
 
@@ -453,16 +449,6 @@ export default function GrowPage() {
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-2 bg-white border border-gray-200 rounded-lg px-3 py-2 text-[13px] text-[#555]">
-              USD → BRL
-              <input
-                aria-label="Taxa USD para BRL"
-                inputMode="decimal"
-                value={rateInput}
-                onChange={(event) => setRateInput(event.target.value)}
-                className="w-16 text-right focus:outline-none text-[#1a1a1a] font-semibold"
-              />
-            </label>
             <button type="button" onClick={() => void syncMeta()} disabled={syncing} className="px-4 py-2 rounded-lg bg-[#1a1a1a] text-white text-[13px] font-semibold disabled:opacity-50 cursor-pointer">
               {syncing ? "Atualizando…" : "Atualizar Meta agora"}
             </button>
@@ -490,7 +476,7 @@ export default function GrowPage() {
               <Kpi label="Vendas Reais" value={String(kpis.sales)} detail={`${summary.attribution.ad_id + summary.attribution.fallback} com anúncio · ${summary.attribution.none} sem`} />
             </section>
             <p className="text-[12px] text-[#999] mb-6">
-              Valores em BRL, com USD convertido pela taxa {summary.usd_brl_rate.toLocaleString("pt-BR")}. Reembolsos acompanham a data do pagamento. Junção principal por ad_id; vendas antigas usam utm_campaign, utm_content e utm_term.
+              Valores em BRL, com USD convertido pela taxa {summary.usd_brl ? formatUsdBrl(summary.usd_brl.rate) : summary.usd_brl_rate.toLocaleString("pt-BR")}{summary.usd_brl?.isFallback ? " (estimada)" : " (ao vivo)"}. Reembolsos acompanham a data do pagamento. Junção principal por ad_id; vendas antigas usam utm_campaign, utm_content e utm_term.
               {summary.unattributed.net_brl !== 0 && ` ${money(summary.unattributed.net_brl)} ainda sem anúncio.`}
             </p>
           </>
