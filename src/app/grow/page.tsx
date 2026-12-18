@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 type RangeKey = "today" | "yesterday" | "7d" | "30d" | "max";
 type TabKey = "campaigns" | "adsets" | "ads" | "accounts";
@@ -64,6 +64,15 @@ type Account = {
   timezone: string;
   status: AccountStatus;
   token_preview: string;
+};
+
+type CampaignStatusValue = "ACTIVE" | "PAUSED";
+
+type CampaignStatusEntry = {
+  status: string;
+  effective_status: string;
+  ad_account_id: string;
+  name: string;
 };
 
 type SyncResult = {
@@ -156,6 +165,14 @@ export default function GrowPage() {
   const [form, setForm] = useState({ label: "", ad_account_id: "", access_token: "", currency: "BRL", timezone: "America/Sao_Paulo" });
   const [savingAccount, setSavingAccount] = useState(false);
   const [tokenDrafts, setTokenDrafts] = useState<Record<string, string>>({});
+  const [campaignStatus, setCampaignStatus] = useState<Record<string, CampaignStatusEntry>>({});
+  const [statusReady, setStatusReady] = useState(false);
+  const [statusHint, setStatusHint] = useState("");
+  const [statusOverrides, setStatusOverrides] = useState<Record<string, CampaignStatusValue>>({});
+  const [pendingStatus, setPendingStatus] = useState<Record<string, true>>({});
+  const [statusErrors, setStatusErrors] = useState<Record<string, string>>({});
+  const statusRequest = useRef(0);
+  const inflightStatus = useRef(new Set<string>());
 
   useEffect(() => {
     let cancelled = false;
@@ -203,9 +220,63 @@ export default function GrowPage() {
     }
   }, [range]);
 
+  const loadCampaignStatus = useCallback(async () => {
+    const requestId = ++statusRequest.current;
+    try {
+      const res = await fetch("/api/grow/campaign-status", { cache: "no-store" });
+      if (requestId !== statusRequest.current) return;
+      if (res.status === 401) {
+        setGate("login");
+        return;
+      }
+      if (res.status === 503) {
+        setGate("unavailable");
+        return;
+      }
+      const body = (await res.json().catch(() => null)) as {
+        campaigns?: Record<string, CampaignStatusEntry>;
+        error?: string;
+        errors?: string[];
+      } | null;
+      if (requestId !== statusRequest.current) return;
+      if (!res.ok || !body?.campaigns) {
+        setStatusHint(body?.error || "Não foi possível ler o status das campanhas.");
+        setStatusReady(true);
+        return;
+      }
+      setCampaignStatus(body.campaigns);
+      setStatusHint((body.errors || []).filter(Boolean).join(" · "));
+      setStatusOverrides((current) => {
+        const next = { ...current };
+        for (const [id, value] of Object.entries(next)) {
+          if (inflightStatus.current.has(id)) continue;
+          if (body.campaigns?.[id]?.status === value) delete next[id];
+        }
+        return next;
+      });
+      setStatusReady(true);
+    } catch {
+      if (requestId !== statusRequest.current) return;
+      setStatusHint("Não foi possível ler o status das campanhas.");
+      setStatusReady(true);
+    }
+  }, []);
+
   useEffect(() => {
     if (gate === "app") void load();
   }, [gate, load]);
+
+  useEffect(() => {
+    if (gate !== "app") return;
+    void loadCampaignStatus();
+    const timer = window.setInterval(() => void loadCampaignStatus(), 15_000);
+    const onFocus = () => void loadCampaignStatus();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [gate, loadCampaignStatus]);
 
   async function onLogin(event: FormEvent) {
     event.preventDefault();
@@ -238,6 +309,12 @@ export default function GrowPage() {
     await fetch("/api/grow/auth", { method: "DELETE" });
     setSummary(null);
     setAccounts([]);
+    setCampaignStatus({});
+    setStatusReady(false);
+    setStatusHint("");
+    setStatusOverrides({});
+    setPendingStatus({});
+    setStatusErrors({});
     setGate("login");
   }
 
@@ -334,6 +411,75 @@ export default function GrowPage() {
     if (patch.access_token) setTokenDrafts((current) => ({ ...current, [account.id]: "" }));
     setNotice(patch.status ? `Status atualizado para ${patch.status}. O histórico de gasto foi mantido.` : "Token atualizado.");
     await load();
+  }
+
+  async function toggleCampaign(row: BreakdownRow) {
+    const campaignId = row.campaign_id;
+    const entry = campaignStatus[campaignId];
+    const current = statusOverrides[campaignId] ?? entry?.status;
+    if (!/^\d+$/.test(campaignId) || inflightStatus.current.has(campaignId)) return;
+    if (current !== "ACTIVE" && current !== "PAUSED") return;
+    inflightStatus.current.add(campaignId);
+    const next: CampaignStatusValue = current === "ACTIVE" ? "PAUSED" : "ACTIVE";
+    const adAccountId = entry?.ad_account_id || row.ad_account_id;
+    setStatusOverrides((prev) => ({ ...prev, [campaignId]: next }));
+    setPendingStatus((prev) => ({ ...prev, [campaignId]: true }));
+    setStatusErrors((prev) => {
+      if (!prev[campaignId]) return prev;
+      const copy = { ...prev };
+      delete copy[campaignId];
+      return copy;
+    });
+
+    const revert = () => {
+      setStatusOverrides((prev) => {
+        if (!(campaignId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[campaignId];
+        return copy;
+      });
+    };
+
+    try {
+      const res = await fetch("/api/grow/campaign-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ad_account_id: adAccountId, campaign_id: campaignId, status: next }),
+      });
+      const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; status?: string } | null;
+      if (res.status === 401) {
+        revert();
+        setGate("login");
+        return;
+      }
+      if (!res.ok || !body?.ok) {
+        revert();
+        setStatusErrors((prev) => ({ ...prev, [campaignId]: body?.error || "Não foi possível atualizar a campanha." }));
+        return;
+      }
+      const confirmed: CampaignStatusValue = body.status === "ACTIVE" || body.status === "PAUSED" ? body.status : next;
+      setCampaignStatus((prev) => ({
+        ...prev,
+        [campaignId]: {
+          status: confirmed,
+          effective_status: confirmed,
+          ad_account_id: adAccountId,
+          name: prev[campaignId]?.name || row.campaign_name,
+        },
+      }));
+      setStatusOverrides((prev) => ({ ...prev, [campaignId]: confirmed }));
+    } catch {
+      revert();
+      setStatusErrors((prev) => ({ ...prev, [campaignId]: "Não foi possível atualizar a campanha." }));
+    } finally {
+      inflightStatus.current.delete(campaignId);
+      setPendingStatus((prev) => {
+        if (!prev[campaignId]) return prev;
+        const copy = { ...prev };
+        delete copy[campaignId];
+        return copy;
+      });
+    }
   }
 
   const rows = useMemo(() => {
@@ -497,11 +643,16 @@ export default function GrowPage() {
           ))}
         </div>
 
+        {tab === "campaigns" && statusHint && <p className="mb-3 text-[12px] text-amber-700">{statusHint}</p>}
+
         {tab !== "accounts" ? (
           <section className="w-full max-w-full overflow-x-auto rounded-2xl border border-gray-100 bg-white shadow-sm">
-            <table className="w-full min-w-[860px]">
+            <table className={`w-full ${tab === "campaigns" ? "min-w-[1040px]" : "min-w-[860px]"}`}>
               <thead>
                 <tr className="border-b border-gray-100 text-left">
+                  {tab === "campaigns" && (
+                    <th className="w-[168px] px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-[#999]">Status</th>
+                  )}
                   {["Nome", "Gasto", "Líquido", "Lucro", "ROAS", "CPA", "Vendas", "Cliques"].map((label) => (
                     <th key={label} className="px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-[#999]">{label}</th>
                   ))}
@@ -510,6 +661,19 @@ export default function GrowPage() {
               <tbody>
                 {rows.map((row) => (
                   <tr key={row.key} className="border-b border-gray-50 hover:bg-[#FAFAFA]">
+                    {tab === "campaigns" && (
+                      <td className="w-[168px] px-4 py-3 align-top">
+                        <CampaignStatusSwitch
+                          campaignId={row.campaign_id}
+                          entry={campaignStatus[row.campaign_id]}
+                          override={statusOverrides[row.campaign_id]}
+                          ready={statusReady}
+                          pending={Boolean(pendingStatus[row.campaign_id])}
+                          error={statusErrors[row.campaign_id] || ""}
+                          onToggle={() => void toggleCampaign(row)}
+                        />
+                      </td>
+                    )}
                     <td className="px-4 py-3">
                       <div className="text-[14px] font-medium text-[#1a1a1a]">{rowTitle(tab, row)}</div>
                       <div className="text-[12px] text-[#999] truncate max-w-[320px]">{rowSubtitle(tab, row)}</div>
@@ -528,7 +692,7 @@ export default function GrowPage() {
                 ))}
                 {rows.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="px-4 py-10 text-center text-[14px] text-[#999]">Nenhum gasto ou venda neste período.</td>
+                    <td colSpan={tab === "campaigns" ? 9 : 8} className="px-4 py-10 text-center text-[14px] text-[#999]">Nenhum gasto ou venda neste período.</td>
                   </tr>
                 )}
               </tbody>
@@ -644,6 +808,71 @@ export default function GrowPage() {
           </section>
         )}
       </main>
+    </div>
+  );
+}
+
+function CampaignStatusSwitch({
+  campaignId,
+  entry,
+  override,
+  ready,
+  pending,
+  error,
+  onToggle,
+}: {
+  campaignId: string;
+  entry: CampaignStatusEntry | undefined;
+  override: CampaignStatusValue | undefined;
+  ready: boolean;
+  pending: boolean;
+  error: string;
+  onToggle: () => void;
+}) {
+  if (!/^\d+$/.test(campaignId)) {
+    return <span className="text-[14px] text-[#bbb]">—</span>;
+  }
+  const status = override ?? entry?.status;
+  if (!ready && !status) {
+    return <span className="inline-block h-[26px] w-[46px] animate-pulse rounded-full bg-[#ececef]" aria-hidden />;
+  }
+  if (status !== "ACTIVE" && status !== "PAUSED") {
+    if (!status) return <span className="text-[14px] text-[#bbb]">—</span>;
+    return (
+      <span className="text-[11px] font-semibold uppercase tracking-wide text-[#999]" title={status}>
+        {status}
+      </span>
+    );
+  }
+  const active = status === "ACTIVE";
+  const label = active ? "Ativa" : "Desativada";
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={active}
+        aria-label={label}
+        title={label}
+        disabled={pending}
+        aria-busy={pending}
+        onClick={onToggle}
+        className={`relative inline-flex h-[26px] w-[46px] shrink-0 cursor-pointer items-center rounded-full border p-[2px] transition-colors duration-200 disabled:cursor-wait ${pending ? "opacity-60" : ""}`}
+        style={{
+          backgroundColor: active ? "#22c55e" : "#6b7280",
+          borderColor: active ? "#16a34a" : "#52525b",
+        }}
+      >
+        <span
+          className={`h-[20px] w-[20px] rounded-full bg-white shadow-sm transition-transform duration-200 ${pending ? "animate-pulse" : ""}`}
+          style={{ transform: active ? "translateX(20px)" : "translateX(0)" }}
+        />
+      </button>
+      {error && (
+        <p role="alert" className="max-w-[148px] text-[11px] leading-snug text-red-600">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
