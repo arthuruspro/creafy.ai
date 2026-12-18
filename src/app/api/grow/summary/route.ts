@@ -19,7 +19,7 @@ export async function GET(req: NextRequest) {
     const window = rangeWindow(range);
     const catalogSince = range === "max" ? window.since : addDays(window.since, -45);
     const spendSelect =
-      "date,ad_account_id,campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,spend,currency,impressions,link_clicks,video_3s_views,thruplays";
+      "date,ad_account_id,campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,spend,currency,impressions,clicks,link_clicks,initiate_checkouts,video_3s_views,thruplays";
     const [spendRows, payments, accounts] = await Promise.all([
       supabaseSelectAll<SpendInput & { date: string }>(
         `/rest/v1/meta_ad_spend_daily?select=${spendSelect}&date=gte.${catalogSince}&date=lte.${window.until}&order=date.desc`,

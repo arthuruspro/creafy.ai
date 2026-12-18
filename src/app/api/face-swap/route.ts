@@ -246,6 +246,8 @@ export async function POST(req: NextRequest) {
         source_video_path: sourceVideoPath,
         face_image_path: faceImagePath,
         duration_seconds: Math.ceil(durationSeconds),
+        // WaveSpeedAI video-face-swap is $0.01 per second of source video.
+        estimated_cost_usd: Number((durationSeconds * 0.01).toFixed(4)),
       }),
     });
 

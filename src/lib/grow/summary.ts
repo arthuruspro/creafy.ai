@@ -10,7 +10,9 @@ export type SpendInput = {
   spend: number | string | null;
   currency: string | null;
   impressions: number | string | null;
+  clicks: number | string | null;
   link_clicks: number | string | null;
+  initiate_checkouts: number | string | null;
   video_3s_views: number | string | null;
   thruplays: number | string | null;
 };
@@ -54,9 +56,13 @@ export type BreakdownRow = {
   profit_brl: number;
   roas: number | null;
   cpa_brl: number | null;
+  cpc_brl: number | null;
+  cpi_brl: number | null;
   sales: number;
   impressions: number;
+  clicks: number;
   link_clicks: number;
+  initiate_checkouts: number;
   video_3s_views: number;
   thruplays: number;
 };
@@ -77,7 +83,9 @@ type Totals = {
   refundCents: number;
   sales: number;
   impressions: number;
+  clicks: number;
   linkClicks: number;
+  initiateCheckouts: number;
   video3s: number;
   thruplays: number;
 };
@@ -112,7 +120,9 @@ function emptyTotals(): Totals {
     refundCents: 0,
     sales: 0,
     impressions: 0,
+    clicks: 0,
     linkClicks: 0,
+    initiateCheckouts: 0,
     video3s: 0,
     thruplays: 0,
   };
@@ -124,7 +134,9 @@ function addTotals(target: Totals, extra: Totals) {
   target.refundCents += extra.refundCents;
   target.sales += extra.sales;
   target.impressions += extra.impressions;
+  target.clicks += extra.clicks;
   target.linkClicks += extra.linkClicks;
+  target.initiateCheckouts += extra.initiateCheckouts;
   target.video3s += extra.video3s;
   target.thruplays += extra.thruplays;
 }
@@ -289,9 +301,15 @@ function adKey(ad: AdDim): string {
   return `${accountKey(ad.ad_account_id)}:${ad.ad_id}`;
 }
 
+function unitCost(spendBrl: number, count: number): number | null {
+  if (count <= 0) return null;
+  return round2(spendBrl / count);
+}
+
 function toRow(key: string, dim: AdDim, totals: Totals, accounts: Map<string, AccountInput>): BreakdownRow {
   const account = accounts.get(dim.ad_account_id);
   const net = totals.grossCents - totals.refundCents;
+  const spendBrl = round2(totals.spendCents / 100);
   return {
     key,
     ad_account_id: dim.ad_account_id,
@@ -303,16 +321,20 @@ function toRow(key: string, dim: AdDim, totals: Totals, accounts: Map<string, Ac
     adset_name: dim.adset_name,
     ad_id: dim.ad_id,
     ad_name: dim.ad_name,
-    spend_brl: round2(totals.spendCents / 100),
+    spend_brl: spendBrl,
     gross_brl: round2(totals.grossCents / 100),
     refunds_brl: round2(totals.refundCents / 100),
     net_brl: round2(net / 100),
     profit_brl: round2((net - totals.spendCents) / 100),
     roas: totals.spendCents > 0 ? round2(net / totals.spendCents) : null,
     cpa_brl: totals.sales > 0 ? round2(totals.spendCents / 100 / totals.sales) : null,
+    cpc_brl: unitCost(spendBrl, totals.clicks),
+    cpi_brl: unitCost(spendBrl, totals.initiateCheckouts),
     sales: totals.sales,
     impressions: totals.impressions,
+    clicks: totals.clicks,
     link_clicks: totals.linkClicks,
+    initiate_checkouts: totals.initiateCheckouts,
     video_3s_views: totals.video3s,
     thruplays: totals.thruplays,
   };
@@ -324,15 +346,20 @@ function compareRows(a: BreakdownRow, b: BreakdownRow): number {
 
 function kpisFrom(totals: Totals) {
   const net = totals.grossCents - totals.refundCents;
+  const spendBrl = round2(totals.spendCents / 100);
   return {
-    spend_brl: round2(totals.spendCents / 100),
+    spend_brl: spendBrl,
     gross_brl: round2(totals.grossCents / 100),
     refunds_brl: round2(totals.refundCents / 100),
     net_brl: round2(net / 100),
     profit_brl: round2((net - totals.spendCents) / 100),
     roas: totals.spendCents > 0 ? round2(net / totals.spendCents) : null,
     cpa_brl: totals.sales > 0 ? round2(totals.spendCents / 100 / totals.sales) : null,
+    cpc_brl: unitCost(spendBrl, totals.clicks),
+    cpi_brl: unitCost(spendBrl, totals.initiateCheckouts),
     sales: totals.sales,
+    clicks: totals.clicks,
+    initiate_checkouts: totals.initiateCheckouts,
   };
 }
 
@@ -396,7 +423,9 @@ export function buildSummary(input: {
     if (currency !== "BRL" && currency !== "USD") unknown.add(currency);
     bucket.spendCents += Math.round(spend * 100 * fx);
     bucket.impressions += Math.max(0, Math.round(n(row.impressions)));
+    bucket.clicks += Math.max(0, Math.round(n(row.clicks)));
     bucket.linkClicks += Math.max(0, Math.round(n(row.link_clicks)));
+    bucket.initiateCheckouts += Math.max(0, Math.round(n(row.initiate_checkouts)));
     bucket.video3s += Math.max(0, Math.round(n(row.video_3s_views)));
     bucket.thruplays += Math.max(0, Math.round(n(row.thruplays)));
     if (text(row.campaign_name)) bucket.campaign_name = text(row.campaign_name);
@@ -465,7 +494,9 @@ export function buildSummary(input: {
       refundCents: bucket.refundCents,
       sales: bucket.sales,
       impressions: bucket.impressions,
+      clicks: bucket.clicks,
       linkClicks: bucket.linkClicks,
+      initiateCheckouts: bucket.initiateCheckouts,
       video3s: bucket.video3s,
       thruplays: bucket.thruplays,
     };
@@ -489,7 +520,14 @@ export function buildSummary(input: {
   }
 
   const hasActivity = (row: BreakdownRow) =>
-    row.spend_brl > 0 || row.gross_brl > 0 || row.refunds_brl > 0 || row.sales > 0 || row.impressions > 0 || row.link_clicks > 0;
+    row.spend_brl > 0 ||
+    row.gross_brl > 0 ||
+    row.refunds_brl > 0 ||
+    row.sales > 0 ||
+    row.impressions > 0 ||
+    row.link_clicks > 0 ||
+    row.clicks > 0 ||
+    row.initiate_checkouts > 0;
   const adsets = [...adsetTotals.entries()]
     .map(([key, value]) => toRow(key, value.dim, value.totals, accountDirectory))
     .filter(hasActivity);
