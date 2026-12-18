@@ -12,8 +12,8 @@ import { NextRequest, NextResponse } from "next/server";
   Env vars: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 */
 
-const SUPABASE_URL = process.env.SUPABASE_URL || "";
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+const SUPABASE_URL = (process.env.SUPABASE_URL || "").trim();
+const SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
 
 const BUCKET = "creafy-uploads";
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
@@ -59,10 +59,11 @@ function normalizeContentType(value: unknown): string {
 }
 
 function resolveStorageUrl(relativeOrAbsolute: string): string {
-  if (/^https?:\/\//i.test(relativeOrAbsolute)) return relativeOrAbsolute;
-  const base = `${SUPABASE_URL.replace(/\/$/, "")}/storage/v1`;
-  if (relativeOrAbsolute.startsWith("/")) return `${base}${relativeOrAbsolute}`;
-  return `${base}/${relativeOrAbsolute}`;
+  const value = relativeOrAbsolute.replace(/\s+/g, "");
+  if (/^https?:\/\//i.test(value)) return value;
+  const base = `${SUPABASE_URL.trim().replace(/\/+$/, "")}/storage/v1`;
+  if (value.startsWith("/")) return `${base}${value}`;
+  return `${base}/${value}`;
 }
 
 function tokenFromSignedUrl(signedUrl: string): string {

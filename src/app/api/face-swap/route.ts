@@ -18,9 +18,9 @@ import { NextRequest, NextResponse } from "next/server";
   Env vars: WAVESPEED_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 */
 
-const WAVESPEED_API_KEY = process.env.WAVESPEED_API_KEY || "";
-const SUPABASE_URL = process.env.SUPABASE_URL || "";
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+const WAVESPEED_API_KEY = (process.env.WAVESPEED_API_KEY || "").trim();
+const SUPABASE_URL = (process.env.SUPABASE_URL || "").trim();
+const SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
 
 const BUCKET = "creafy-uploads";
 const MAX_DURATION_SECONDS = 60;
@@ -67,10 +67,20 @@ function isOwnedPath(userId: string, path: unknown): path is string {
 }
 
 function resolveStorageUrl(relativeOrAbsolute: string): string {
-  if (/^https?:\/\//i.test(relativeOrAbsolute)) return relativeOrAbsolute;
-  const base = `${SUPABASE_URL.replace(/\/$/, "")}/storage/v1`;
-  if (relativeOrAbsolute.startsWith("/")) return `${base}${relativeOrAbsolute}`;
-  return `${base}/${relativeOrAbsolute}`;
+  const value = relativeOrAbsolute.replace(/\s+/g, "");
+  if (/^https?:\/\//i.test(value)) return value;
+  const base = `${SUPABASE_URL.trim().replace(/\/+$/, "")}/storage/v1`;
+  if (value.startsWith("/")) return `${base}${value}`;
+  return `${base}/${value}`;
+}
+
+function isHttpsUrl(value: string): boolean {
+  if (!value || /\s/.test(value)) return false;
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 async function createSignedReadUrl(path: string): Promise<string | null> {
@@ -191,6 +201,10 @@ export async function POST(req: NextRequest) {
     const signedVideoUrl = await createSignedReadUrl(sourceVideoPath);
     const signedFaceUrl = await createSignedReadUrl(faceImagePath);
     if (!signedVideoUrl || !signedFaceUrl) {
+      return jsonResponse({ error: "Could not read uploaded files" }, 500);
+    }
+    if (!isHttpsUrl(signedVideoUrl) || !isHttpsUrl(signedFaceUrl)) {
+      console.error("Signed read URL is not a valid https URL");
       return jsonResponse({ error: "Could not read uploaded files" }, 500);
     }
 

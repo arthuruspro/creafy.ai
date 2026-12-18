@@ -22,9 +22,9 @@ import { NextRequest, NextResponse } from "next/server";
 */
 
 const HEYGEN_API_KEY = process.env.HEYGEN_API_KEY || "";
-const WAVESPEED_API_KEY = process.env.WAVESPEED_API_KEY || "";
-const SUPABASE_URL = process.env.SUPABASE_URL || "";
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+const WAVESPEED_API_KEY = (process.env.WAVESPEED_API_KEY || "").trim();
+const SUPABASE_URL = (process.env.SUPABASE_URL || "").trim();
+const SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "https://app.creafy.ai",
