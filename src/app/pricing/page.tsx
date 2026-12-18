@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect } from "react";
 import { captureAttribution, PROFILE_ATTRIBUTION_KEYS } from "../../lib/attribution";
+import { BILLING_PLANS, formatUsd, listPriceDollars, type PlanId } from "../../lib/plans";
 
 /* ═══════════════════════════════════════════
    ICONS
@@ -194,40 +195,66 @@ function TopNav() {
    PRICING PAGE
    ═══════════════════════════════════════════ */
 
+const SHARED_FEATURES = [
+  "Create your own actor",
+  "Face & body swap",
+  "Product Ad",
+  "1000+ AI actors & voices",
+  "Video Translator",
+  "35+ languages available",
+];
+
+const PRO_MONTHLY_PAYMENT_LINK = "https://buy.stripe.com/fZu3cweZcfkCf2Vdmpes003";
+
 export default function PricingPage() {
-  const [checkoutLoading, setCheckoutLoading] = useState(false);
+  const [interval, setInterval] = useState<"month" | "year">("month");
+  const [loadingPlan, setLoadingPlan] = useState<PlanId | null>(null);
+  const [checkoutError, setCheckoutError] = useState("");
 
   // Reseta loading quando usuario volta pra pagina (ex: voltou do Stripe)
   useEffect(() => {
-    const reset = () => setCheckoutLoading(false);
+    const reset = () => setLoadingPlan(null);
     window.addEventListener("pageshow", reset);
     return () => window.removeEventListener("pageshow", reset);
   }, []);
 
-  const handleCheckout = async () => {
+  const plans = BILLING_PLANS.filter((plan) => plan.interval === interval);
+
+  const handleCheckout = async (planId: PlanId) => {
+    const plan = plans.find((item) => item.id === planId);
+    if (!plan || loadingPlan) return;
+    const proMonthly = plan.id === "pro" && plan.interval === "month";
     const eventId = `ic_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
     const attribution = captureAttribution();
     const fbp = attribution?.fbp;
     const fbc = attribution?.fbc;
 
-    // 1) Browser pixel — InitiateCheckout with event_id for dedup
+    // Browser pixel. Pro monthly keeps the original empty payload.
     if (typeof window !== "undefined" && (window as any).fbq) {
-      (window as any).fbq("track", "InitiateCheckout", {}, { eventID: eventId });
+      const custom = proMonthly ? {} : { value: listPriceDollars(plan), currency: "USD" };
+      (window as any).fbq("track", "InitiateCheckout", custom, { eventID: eventId });
     }
 
-    // 2) Server CAPI — same event_id for dedup
     fetch("/api/initiate-checkout", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ event_id: eventId, fbp, fbc }),
+      body: JSON.stringify({
+        event_id: eventId,
+        fbp,
+        fbc,
+        plan: plan.id,
+        interval: plan.interval,
+      }),
       keepalive: true,
     }).catch(() => {});
 
-    // 3) Cria Checkout Session e redireciona pro Stripe.
-    //    URL params, the 30-day cookie, and localStorage are already merged.
-    setCheckoutLoading(true);
+    setCheckoutError("");
+    setLoadingPlan(plan.id);
     try {
-      const checkoutBody: Record<string, string> = {};
+      const checkoutBody: Record<string, string> = {
+        plan: plan.id,
+        interval: plan.interval,
+      };
       if (attribution) {
         for (const key of PROFILE_ATTRIBUTION_KEYS) {
           const value = attribution[key];
@@ -243,13 +270,21 @@ export default function PricingPage() {
       const data = await res.json();
       if (data.url) {
         window.location.href = data.url;
-      } else {
-        // Fallback pro Payment Link se API falhar
-        window.location.href = "https://buy.stripe.com/fZu3cweZcfkCf2Vdmpes003";
+        return;
       }
-    } catch (e) {
-      // Fallback pro Payment Link se API falhar
-      window.location.href = "https://buy.stripe.com/fZu3cweZcfkCf2Vdmpes003";
+      if (proMonthly) {
+        window.location.href = PRO_MONTHLY_PAYMENT_LINK;
+        return;
+      }
+      setCheckoutError(data.error || "Could not start checkout. Please try again.");
+      setLoadingPlan(null);
+    } catch {
+      if (proMonthly) {
+        window.location.href = PRO_MONTHLY_PAYMENT_LINK;
+        return;
+      }
+      setCheckoutError("Could not start checkout. Please try again.");
+      setLoadingPlan(null);
     }
   };
 
@@ -260,55 +295,90 @@ export default function PricingPage() {
       {/* Hero — Simple Pricing */}
       <section className="pt-6 md:pt-4 pb-4 bg-[#F6F6F8]">
         <div className="container-main text-center">
-          <h1 className="text-[32px] md:text-[44px] font-extrabold text-[#1a1a1a] leading-[1.1] mb-5 md:mb-3 tracking-tight">
-            Creafy Pro
+          <h1 className="text-[32px] md:text-[44px] font-extrabold text-[#1a1a1a] leading-[1.1] mb-5 md:mb-4 tracking-tight">
+            Simple pricing
           </h1>
 
-          {/* Pricing Card */}
-          <div className="max-w-xs mx-auto bg-white rounded-3xl shadow-lg border border-gray-100 overflow-hidden">
-            {/* Price header */}
-            <div className="px-8 pt-7 pb-5 md:pt-4 md:pb-3 text-center border-b border-gray-200">
-              <div className="flex items-end justify-center gap-1.5">
-                <span className="text-[18px] text-[#aaa] line-through mb-1.5">$69</span>
-                <span className="text-[40px] md:text-[56px] font-extrabold text-[#1a1a1a] leading-none">$29</span>
-                <span className="text-[18px] text-[#999] font-medium mb-1">/mo</span>
-              </div>
-              <p className="text-[14px] text-[#888] mt-1">billed monthly · cancel anytime</p>
-            </div>
-
-            {/* Features list */}
-            <div className="px-8 py-6 md:py-4">
-              <ul className="space-y-3.5 md:space-y-2.5 text-left">
-                {[
-                  "Up to 20 videos /mo",
-                  "Create your own actor",
-                  "Face & body swap",
-                  "Product Ad",
-                  "1000+ AI actors & voices",
-                  "Video Translator",
-                  "35+ languages available",
-                ].map((feat, i) => (
-                  <li key={i} className="flex items-center gap-3">
-                    <CheckIcon />
-                    <span className="text-[15px] md:text-[16px] text-[#333]">{feat}</span>
-                  </li>
-                ))}
-              </ul>
-
-              {/* CTA */}
-              <button onClick={handleCheckout} disabled={checkoutLoading} className="inline-flex items-center gap-2 btn-dark w-full justify-center mt-6 md:mt-4 text-[16px] py-4 md:py-3 cursor-pointer disabled:opacity-60 disabled:cursor-wait">
-                {checkoutLoading ? (
-                  <>Loading...</>
-                ) : (
-                  <>
-                    <SparkleIcon className="w-4 h-4" />
-                    Start for $29/mo
-                  </>
-                )}
+          <div className="inline-flex rounded-full bg-white border border-gray-200 p-1 mb-6">
+            {(["month", "year"] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => {
+                  setInterval(value);
+                  setCheckoutError("");
+                }}
+                className={`px-5 py-2 rounded-full text-[14px] font-semibold cursor-pointer ${
+                  interval === value ? "bg-[#1a1a1a] text-white" : "text-[#666]"
+                }`}
+              >
+                {value === "month" ? "Monthly" : "Annual"}
               </button>
-              <p className="mt-3 text-[12px] text-[#999] text-center">Extra videos at $1.90 each</p>
-            </div>
+            ))}
           </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 max-w-5xl mx-auto text-left">
+            {plans.map((plan) => {
+              const features = [
+                `${plan.creditsPerMonth.toLocaleString("en-US")} credits/month`,
+                `Up to ${plan.videosPerMonth} videos/month`,
+                ...SHARED_FEATURES,
+              ];
+              const loading = loadingPlan === plan.id;
+              return (
+                <div key={plan.id} className="bg-white rounded-3xl shadow-lg border border-gray-100 overflow-hidden">
+                  <div className="px-6 pt-6 pb-4 text-center border-b border-gray-200">
+                    <p className="text-[15px] font-bold text-[#1a1a1a] mb-2">{plan.name}</p>
+                    <div className="flex items-end justify-center gap-1.5">
+                      {plan.id === "pro" && plan.interval === "month" && (
+                        <span className="text-[18px] text-[#aaa] line-through mb-1.5">$69</span>
+                      )}
+                      <span className="text-[36px] md:text-[44px] font-extrabold text-[#1a1a1a] leading-none">
+                        {formatUsd(plan.displayMonthlyCents)}
+                      </span>
+                      <span className="text-[16px] text-[#999] font-medium mb-1">/mo</span>
+                    </div>
+                    <p className="text-[13px] text-[#888] mt-2">
+                      {plan.interval === "year"
+                        ? `billed annually at ${formatUsd(plan.amountCents)} · cancel anytime`
+                        : "billed monthly · cancel anytime"}
+                    </p>
+                  </div>
+                  <div className="px-6 py-5">
+                    <ul className="space-y-3 text-left">
+                      {features.map((feat) => (
+                        <li key={feat} className="flex items-center gap-3">
+                          <CheckIcon />
+                          <span className="text-[15px] text-[#333]">{feat}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    <button
+                      type="button"
+                      onClick={() => handleCheckout(plan.id)}
+                      disabled={loadingPlan !== null}
+                      className="inline-flex items-center gap-2 btn-dark w-full justify-center mt-5 text-[16px] py-3.5 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                    >
+                      {loading ? (
+                        <>Loading...</>
+                      ) : (
+                        <>
+                          <SparkleIcon className="w-4 h-4" />
+                          Start for {formatUsd(plan.displayMonthlyCents)}/mo
+                        </>
+                      )}
+                    </button>
+                    {plan.id === "pro" && (
+                      <p className="mt-3 text-[12px] text-[#999] text-center">Extra videos at $1.90 each</p>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {checkoutError && (
+            <p className="mt-4 text-[14px] text-[#b42318]">{checkoutError}</p>
+          )}
         </div>
       </section>
 
