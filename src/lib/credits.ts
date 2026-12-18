@@ -10,6 +10,9 @@
   Talking Photo seconds are estimated at ~15 characters of script per second.
   Product Ad is one WaveSpeed google/nano-banana-pro/edit image (US$ 0.126 = 13 credits)
   plus Talking Photo seconds (US$ 0.05/s = 5 credits/s).
+  Video Translator (HeyGen Video Translate v3 precision) is US$ 0.025/s.
+  Credits are Math.max(1, Math.ceil(duration × 2.5)). The saved cost is the real
+  API price, duration × US$ 0.025, which is not always equal to credits × US$ 0.01.
 */
 
 export const PRO_CREDITS_LIMIT = 1000;
@@ -34,6 +37,9 @@ export const MAX_FACE_SWAP_SECONDS = 600;
 export const MAX_FACE_AND_VOICE_SECONDS = 300;
 export const MIN_BODY_SWAP_SECONDS = 1;
 export const MAX_BODY_SWAP_SECONDS = 120;
+export const VIDEO_TRANSLATE_USD_PER_SECOND = 0.025;
+export const MIN_VIDEO_TRANSLATE_SECONDS = 1;
+export const MAX_VIDEO_TRANSLATE_SECONDS = 120;
 export const MAX_TALKING_PHOTO_CHARS = 5000;
 
 export type CreditBalance = {
@@ -122,6 +128,25 @@ export function productAdCreditsFromScript(script: string): number {
 export function productAdCostUsd(estSeconds: number): number {
   const seconds = Math.max(1, Math.ceil(estSeconds));
   return Number((PRODUCT_AD_COMPOSITE_USD + seconds * TALKING_PHOTO_USD_PER_SECOND).toFixed(4));
+}
+
+export function videoTranslateDurationError(durationSeconds: unknown): string | null {
+  if (typeof durationSeconds !== "number" || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return "duration_seconds is required";
+  }
+  if (durationSeconds < MIN_VIDEO_TRANSLATE_SECONDS || durationSeconds > MAX_VIDEO_TRANSLATE_SECONDS) {
+    return "Videos must be between 1 second and 2 minutes";
+  }
+  return null;
+}
+
+// US$ 0.025/s. 30s = 75 credits, 60s = 150 credits. 1s rounds 2.5 up to 3.
+export function videoTranslateCredits(durationSeconds: number): number {
+  return Math.max(1, Math.ceil(durationSeconds * 2.5));
+}
+
+export function videoTranslateCostUsd(durationSeconds: number): number {
+  return Number((durationSeconds * VIDEO_TRANSLATE_USD_PER_SECOND).toFixed(4));
 }
 
 export function creditsToUsd(credits: number): number {

@@ -50,12 +50,15 @@ const FACE_AND_VOICE_USD_PER_SECOND = 0.014;
 // Keep these equal to PRODUCT_AD_COMPOSITE_USD and TALKING_PHOTO_USD_PER_SECOND in src/lib/credits.ts.
 const PRODUCT_AD_IMAGE_USD = 0.126;
 const PRODUCT_AD_USD_PER_SECOND = 0.05;
+// Keep this equal to VIDEO_TRANSLATE_USD_PER_SECOND in src/lib/credits.ts.
+const VIDEO_TRANSLATE_USD_PER_SECOND = 0.025;
 
 const LABELS: Record<string, string> = {
   wavespeed:
     "Face Swap (WaveSpeedAI · US$ 0.01/s · 1 cr/s; optional Voice Changer elevenlabs/voice-changer US$ 0.004/s, total US$ 0.014/s, ceil(duration × 1.4) cr, max 5 min)",
   body_swap: "Body Swap (Pruna P-Video-2-Pro Replace, 1080p · US$ 0.12/s · 12 créditos/s)",
   product_ad: "Product Ad (google/nano-banana-pro/edit · US$ 0.126/imagem + HeyGen Avatar 6 Turbo 1080p · US$ 0.05/s · 13 créditos fixos + 5 créditos/s)",
+  video_translate: "Video Translator (HeyGen Video Translate v3 precision, lip-sync, 187 idiomas · US$ 0.025/s · 2,5 créditos/s)",
   heygen: "Talking Photo (HeyGen · US$ 0.05/s · 5 cr/s)",
   elevenlabs: "ElevenLabs",
   fal: "fal.ai",
@@ -83,6 +86,8 @@ export function canonicalProvider(provider: string | null | undefined, type: str
   const kind = text(type);
   // Product Ad starts on WaveSpeed and finishes on HeyGen. Keep the image plus the video in one row.
   if (kind === "product_ad") return "product_ad";
+  // Video Translate is HeyGen, but at US$ 0.025/s, so it stays out of Talking Photo.
+  if (kind === "video_translate") return "video_translate";
   // Body swap is billed on WaveSpeed, but at US$ 0.12/s, so it stays its own row.
   if (kind === "body_swap") return "body_swap";
   if (name === "wavespeed" || kind === "face_swap") return "wavespeed";
@@ -135,6 +140,16 @@ export function resolveVideoCost(row: VideoCostInput): { provider: string; secon
       return { provider, seconds: 0, costUsd: Number((credits * 0.01).toFixed(4)) };
     }
     return { provider, seconds: 0, costUsd: PRODUCT_AD_IMAGE_USD };
+  }
+
+  // HeyGen Video Translate v3 precision bills US$ 0.025/s. A saved estimate wins;
+  // otherwise duration does. Never the Talking Photo US$ 0.05/s rate.
+  if (provider === "video_translate" && (stored !== null || hasDuration)) {
+    return {
+      provider,
+      seconds: hasDuration ? duration : 0,
+      costUsd: stored !== null ? stored : Number((duration * VIDEO_TRANSLATE_USD_PER_SECOND).toFixed(4)),
+    };
   }
 
   // Pruna P-Video-2-Pro Replace at 1080p bills US$ 0.12/s. A saved estimate

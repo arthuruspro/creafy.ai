@@ -47,6 +47,7 @@ function mockStatus(video: VideoRow, providers: {
   wavespeed?: FetchResult;
   heygenGet?: FetchResult;
   heygenPost?: FetchResult;
+  heygenTranslation?: FetchResult;
   claim?: "ok" | "lost";
 } = {}) {
   const installed = installFetch((call: FetchCall): FetchResult => {
@@ -57,6 +58,9 @@ function mockStatus(video: VideoRow, providers: {
     }
     if (call.method === "POST" && call.url === "https://api.heygen.com/v3/videos") {
       return providers.heygenPost ?? { body: { data: { video_id: "hg-video-1" } } };
+    }
+    if (call.method === "GET" && call.url.includes("/v3/video-translations/")) {
+      return providers.heygenTranslation ?? { status: 500, body: { error: "unexpected translation poll" } };
     }
     if (call.method === "GET" && call.url.includes("api.heygen.com/v3/videos/")) {
       return providers.heygenGet ?? { body: { data: { status: "processing" } } };
@@ -298,5 +302,105 @@ describe("GET /api/video-status product ad", { concurrency: 1 }, () => {
     const body = await (await GET(statusRequest())).json();
     assert.deepEqual(body, { status: "processing" });
     assert.equal(installed.calls.some((call) => call.url.includes("heygen.com")), false);
+  });
+});
+
+function translateRow(overrides: VideoRow = {}): VideoRow {
+  return {
+    id: "video-1",
+    user_id: "user-1",
+    type: "video_translate",
+    provider: "heygen",
+    pipeline_stage: "video_translate",
+    status: "processing",
+    provider_job_id: "vt-job-1",
+    source_video_path: "user-1/video-a.mp4",
+    video_url: null,
+    thumbnail_url: null,
+    duration_seconds: 30,
+    credits_charged: 75,
+    credits_refunded: false,
+    estimated_cost_usd: 0.75,
+    ...overrides,
+  };
+}
+
+describe("GET /api/video-status video translate", { concurrency: 1 }, () => {
+  test("keeps polling while HeyGen reports pending or running", async () => {
+    for (const status of ["pending", "running"]) {
+      const installed = mockStatus(translateRow(), {
+        heygenTranslation: { body: { data: { status } } },
+      });
+      const res = await GET(statusRequest());
+      assert.deepEqual(await res.json(), { status: "processing", pipeline_stage: "video_translate" });
+      const poll = installed.calls.find((call) => call.url.includes("/v3/video-translations/"));
+      assert.equal(poll?.url, "https://api.heygen.com/v3/video-translations/vt-job-1");
+      assert.equal(poll?.headers["x-api-key"], "heygen-test-key");
+      assert.equal(installed.calls.some((call) => call.url.includes("/v3/videos/")), false);
+      assert.equal(installed.calls.some((call) => call.url.includes("refund_credits")), false);
+      restore();
+    }
+  });
+
+  test("stores data.video_url and marks the row completed", async () => {
+    const video = translateRow();
+    const installed = mockStatus(video, {
+      heygenTranslation: {
+        body: {
+          data: {
+            status: "completed",
+            url: "https://files.heygen.ai/not-the-video.mp4",
+            video_url: "https://files.heygen.ai/translated.mp4",
+            srt_caption_url: "https://files.heygen.ai/translated.srt",
+            vtt_caption_url: "https://files.heygen.ai/translated.vtt",
+            duration: 28,
+          },
+        },
+      },
+    });
+    const res = await GET(statusRequest());
+    assert.deepEqual(await res.json(), {
+      status: "completed",
+      pipeline_stage: "completed",
+      video_url: "https://files.heygen.ai/translated.mp4",
+      thumbnail_url: null,
+      duration_seconds: 30,
+    });
+    assert.equal(video.status, "completed");
+    assert.equal(video.pipeline_stage, "completed");
+    assert.equal(video.video_url, "https://files.heygen.ai/translated.mp4");
+    assert.equal(video.estimated_cost_usd, 0.75);
+    assert.equal(video.duration_seconds, 30);
+    assert.equal(typeof video.completed_at, "string");
+    assert.equal(installed.calls.some((call) => call.url.includes("/v3/videos/")), false);
+    assert.equal(installed.calls.some((call) => call.url.includes("refund_credits")), false);
+  });
+
+  test("refunds once when the translation fails, including on a second poll", async () => {
+    const video = translateRow();
+    const installed = mockStatus(video, {
+      heygenTranslation: { body: { data: { status: "failed", failure_message: "no speech detected", failure_code: "no_speech" } } },
+    });
+    const first = await GET(statusRequest());
+    assert.deepEqual(await first.json(), { status: "failed", error_message: "no speech detected" });
+    assert.equal(video.credits_refunded, true);
+    assert.equal(video.pipeline_stage, "failed");
+    const refunds = installed.calls.filter((call) => call.url.includes("refund_credits"));
+    assert.equal(refunds.length, 1);
+    assert.deepEqual(refunds[0].body, { p_user_id: "user-1", p_amount: 75 });
+
+    const second = await GET(statusRequest());
+    assert.equal((await second.json()).status, "failed");
+    assert.equal(installed.calls.filter((call) => call.url.includes("refund_credits")).length, 1);
+    assert.equal(installed.calls.filter((call) => call.url.includes("/v3/video-translations/")).length, 1);
+  });
+
+  test("refunds once when completed has no video_url", async () => {
+    const installed = mockStatus(translateRow(), {
+      heygenTranslation: { body: { data: { status: "completed", url: "https://files.heygen.ai/ignored.mp4" } } },
+    });
+    const res = await GET(statusRequest());
+    assert.deepEqual(await res.json(), { status: "failed", error_message: "Video translation completed without a video URL" });
+    assert.equal(installed.calls.filter((call) => call.url.includes("refund_credits")).length, 1);
   });
 });

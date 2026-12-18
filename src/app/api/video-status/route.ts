@@ -535,6 +535,97 @@ async function handleProductAdVideo(videoId: string, video: any) {
   return productAdProcessing(typeof video.pipeline_stage === "string" ? video.pipeline_stage : "generating_composite", video.thumbnail_url);
 }
 
+function videoTranslateProcessing() {
+  return jsonResponse({ status: "processing", pipeline_stage: "video_translate" });
+}
+
+function readTranslationFailure(data: any): string {
+  const message = typeof data?.failure_message === "string" ? data.failure_message.trim() : "";
+  if (message) return message.slice(0, 1000);
+  const code = typeof data?.failure_code === "string" ? data.failure_code.trim() : "";
+  if (code) return code.slice(0, 1000);
+  return "Video translation failed";
+}
+
+async function handleVideoTranslate(videoId: string, video: any) {
+  if (video.status !== "processing") {
+    await refundSettledFailure(videoId, video);
+    return jsonResponse({
+      status: video.status,
+      pipeline_stage: video.pipeline_stage,
+      video_url: video.video_url,
+      thumbnail_url: video.thumbnail_url,
+      duration_seconds: video.duration_seconds,
+      ...(video.status === "failed" ? { error_message: video.error_message } : {}),
+    });
+  }
+
+  if (!video.provider_job_id) return videoTranslateProcessing();
+  if (!HEYGEN_API_KEY) {
+    console.error("Missing HEYGEN_API_KEY for video translate");
+    return jsonResponse({ error: "Server error" }, 500);
+  }
+
+  const heygenRes = await fetch(
+    `https://api.heygen.com/v3/video-translations/${encodeURIComponent(video.provider_job_id)}`,
+    { headers: { "x-api-key": HEYGEN_API_KEY }, cache: "no-store" },
+  );
+  if (!heygenRes.ok) {
+    console.error("HeyGen video translate status check failed:", heygenRes.status);
+    return videoTranslateProcessing();
+  }
+
+  const heygenData = await heygenRes.json().catch(() => null);
+  const data = heygenData?.data;
+  const heygenStatus = typeof data?.status === "string" ? data.status.toLowerCase() : "";
+
+  if (heygenStatus === "completed") {
+    // The finished file is data.video_url. data.url is not the result.
+    const videoUrl = typeof data.video_url === "string" ? data.video_url.trim() : "";
+    if (!videoUrl) {
+      const errorMsg = "Video translation completed without a video URL";
+      const saved = await failVideoAndRefundCredits(supabaseFetch, videoId, {
+        status: "failed",
+        pipeline_stage: "failed",
+        error_message: errorMsg,
+      });
+      if (!saved) return videoTranslateProcessing();
+      return jsonResponse({ status: "failed", error_message: errorMsg });
+    }
+
+    const saved = await updateVideo(videoId, {
+      status: "completed",
+      pipeline_stage: "completed",
+      video_url: videoUrl,
+      completed_at: new Date().toISOString(),
+    });
+    if (!saved) return videoTranslateProcessing();
+    console.log(`Video translate ${videoId} completed`);
+    return jsonResponse({
+      status: "completed",
+      pipeline_stage: "completed",
+      video_url: videoUrl,
+      thumbnail_url: video.thumbnail_url ?? null,
+      duration_seconds: video.duration_seconds,
+    });
+  }
+
+  if (heygenStatus === "failed") {
+    const errorMsg = readTranslationFailure(data);
+    const saved = await failVideoAndRefundCredits(supabaseFetch, videoId, {
+      status: "failed",
+      pipeline_stage: "failed",
+      error_message: errorMsg,
+    });
+    if (!saved) return videoTranslateProcessing();
+    console.log(`Video translate ${videoId} failed: ${errorMsg}`);
+    return jsonResponse({ status: "failed", error_message: errorMsg });
+  }
+
+  // pending | running, and any status HeyGen has not finished.
+  return videoTranslateProcessing();
+}
+
 async function handleWaveSpeedVideo(videoId: string, video: any) {
   if (video?.type === "face_swap" && video?.voice_swap_enabled === true) {
     return handleFaceVoiceSwap(videoId, video);
@@ -666,6 +757,11 @@ export async function GET(req: NextRequest) {
     // Product Ad changes provider from wavespeed to heygen between stages.
     if (video.type === "product_ad") {
       return handleProductAdVideo(videoId, video);
+    }
+
+    // Video Translate polls /v3/video-translations/{id}, not /v3/videos/{id}.
+    if (video.type === "video_translate") {
+      return handleVideoTranslate(videoId, video);
     }
 
     if (video.provider === "wavespeed") {
