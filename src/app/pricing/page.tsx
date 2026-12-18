@@ -195,7 +195,6 @@ function TopNav() {
    ═══════════════════════════════════════════ */
 
 const PRO_FEATURES = [
-  "1,000 credits/month",
   "Up to 20 videos/month",
   "Create your own actor",
   "Face & body swap",
@@ -297,7 +296,7 @@ export default function PricingPage() {
                 {PRO_FEATURES.map((feat) => (
                   <li key={feat} className="flex items-center gap-3">
                     <CheckIcon />
-                    <span className="text-[15px] md:text-[16px] text-[#333]">{feat}</span>
+                    <span className={`text-[15px] md:text-[16px] text-[#333]${feat === "Up to 20 videos/month" ? " font-bold" : ""}`}>{feat}</span>
                   </li>
                 ))}
               </ul>
