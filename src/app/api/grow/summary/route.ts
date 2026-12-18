@@ -1,7 +1,8 @@
 import { NextRequest } from "next/server";
 import { addDays, parseGrowRange, rangeWindow } from "@/lib/grow/dates";
+import { getLiveUsdBrlRate } from "@/lib/grow/fx";
 import { growError, growJson, requireGrowAuth } from "@/lib/grow/guard";
-import { buildSummary, parseUsdBrlRate, type AccountInput, type PaymentInput, type SpendInput } from "@/lib/grow/summary";
+import { buildSummary, type AccountInput, type PaymentInput, type SpendInput } from "@/lib/grow/summary";
 import { supabaseSelectAll } from "@/lib/grow/supabase";
 
 export const runtime = "nodejs";
@@ -12,10 +13,9 @@ export async function GET(req: NextRequest) {
   if (denied) return denied;
 
   const range = parseGrowRange(req.nextUrl.searchParams.get("range"));
-  const usdBrlRate = parseUsdBrlRate(req.nextUrl.searchParams.get("usd_brl"));
-  if (usdBrlRate === null) return growJson({ error: "Taxa USD→BRL inválida." }, 400);
 
   try {
+    const usdBrl = await getLiveUsdBrlRate();
     const window = rangeWindow(range);
     const catalogSince = range === "max" ? window.since : addDays(window.since, -45);
     const spendSelect =
@@ -32,18 +32,19 @@ export async function GET(req: NextRequest) {
       ),
     ]);
     const spend = spendRows.filter((row) => row.date >= window.since && row.date <= window.until);
-    return growJson(
-      buildSummary({
+    return growJson({
+      ...buildSummary({
         spend,
         catalog: spendRows,
         payments,
         accounts,
-        usdBrlRate,
+        usdBrlRate: usdBrl.rate,
         range,
         since: window.since,
         until: window.until,
       }),
-    );
+      usd_brl: usdBrl,
+    });
   } catch (error) {
     return growError(error);
   }

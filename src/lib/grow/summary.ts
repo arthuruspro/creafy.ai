@@ -1,5 +1,3 @@
-export const DEFAULT_USD_BRL = 5.8;
-
 export type SpendInput = {
   date: string;
   ad_account_id: string;
@@ -129,13 +127,6 @@ function addTotals(target: Totals, extra: Totals) {
   target.linkClicks += extra.linkClicks;
   target.video3s += extra.video3s;
   target.thruplays += extra.thruplays;
-}
-
-export function parseUsdBrlRate(value: string | null): number | null {
-  if (value === null || value.trim() === "") return DEFAULT_USD_BRL;
-  const rate = Number(value);
-  if (!Number.isFinite(rate) || rate <= 0 || rate > 100) return null;
-  return rate;
 }
 
 function currencyCode(value: string | null | undefined): string {
