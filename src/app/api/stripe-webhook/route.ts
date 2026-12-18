@@ -29,7 +29,11 @@ import {
 
   Tambem trata o ciclo da assinatura:
   - customer.subscription.updated (sincroniza plano, intervalo e limites; nao zera creditos)
-  - customer.subscription.deleted
+    Quando o cliente confirma cancelamento (cancel_at_period_end vira true e
+    cancellation_details.reason e cancellation_requested), apaga os videos e os arquivos.
+  - customer.subscription.deleted (status canceled e limites 0). Apaga videos so num
+    cancelamento imediato pedido pelo cliente. Falha de pagamento e o fim do periodo
+    ja agendado nao apagam videos.
   - invoice.payment_failed
   - invoice.paid subscription_cycle: renova credits e nao dispara Purchase
   - invoice.paid subscription_update com valor pago: Purchase no mesmo CAPI, sem zerar creditos
@@ -122,7 +126,7 @@ export async function POST(req: NextRequest) {
         userAgent,
       });
     } else if (event.type === "customer.subscription.updated") {
-      await handleSubscriptionUpdated(event.data.object);
+      await handleSubscriptionUpdated(event.data.object, event.data?.previous_attributes);
     } else if (event.type === "customer.subscription.deleted") {
       await handleSubscriptionDeleted(event.data.object);
     } else if (event.type === "invoice.payment_failed") {
@@ -475,7 +479,215 @@ async function planForInvoice(invoice: any): Promise<BillingPlan | null> {
   return null;
 }
 
-async function handleSubscriptionUpdated(subscription: any) {
+// Videos are deleted only when the customer confirmed cancellation.
+// Stripe sets cancellation_details.reason to cancellation_requested for a
+// portal or API cancellation. payment_failed and payment_disputed are
+// involuntary, and a missing reason is not treated as a customer request:
+// most historical cancellations were payment failures.
+//
+// Cancel-at-period-end is confirmed on customer.subscription.updated, when
+// cancel_at_period_end changes to true. The later subscription.deleted event
+// is the paid period ending, so it does not delete videos again.
+// An immediate cancellation has no future cancel_at / ended_at gap and is
+// deleted on the ending event itself.
+const SCHEDULED_CANCELLATION_GAP_SECONDS = 120;
+const UPLOAD_BUCKET = "creafy-uploads";
+const VIDEO_FILE_COLUMNS = [
+  "source_video_path",
+  "face_image_path",
+  "swapped_audio_path",
+  "video_url",
+  "thumbnail_url",
+  "face_swapped_video_url",
+] as const;
+
+class VideoDeletionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "VideoDeletionError";
+  }
+}
+
+function customerRequestedCancellation(subscription: any): boolean {
+  return subscription?.cancellation_details?.reason === "cancellation_requested";
+}
+
+function cancellationWasScheduledAhead(subscription: any): boolean {
+  const requestedAt = subscription?.canceled_at;
+  if (typeof requestedAt !== "number") return false;
+  return [subscription?.ended_at, subscription?.cancel_at].some((value) => {
+    return typeof value === "number" && value - requestedAt > SCHEDULED_CANCELLATION_GAP_SECONDS;
+  });
+}
+
+function shouldDeleteVideosOnSubscriptionUpdate(subscription: any, previous: any): boolean {
+  if (!customerRequestedCancellation(subscription)) return false;
+  if (subscription?.cancel_at_period_end === true && previous?.cancel_at_period_end === false) return true;
+  const justEnded = subscription?.status === "canceled" && previous?.status && previous.status !== "canceled";
+  return justEnded && !cancellationWasScheduledAhead(subscription);
+}
+
+function shouldDeleteVideosOnSubscriptionDelete(subscription: any): boolean {
+  return customerRequestedCancellation(subscription) && !cancellationWasScheduledAhead(subscription);
+}
+
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function isSafeSegment(name: string): boolean {
+  return !!name && name !== "." && name !== ".." && !name.includes("/") && !name.includes("\\") && !name.includes("\0");
+}
+
+function serviceHeaders(json: boolean): Record<string, string> {
+  return {
+    ...(json ? { "Content-Type": "application/json" } : {}),
+    Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
+    apikey: SUPABASE_SERVICE_KEY,
+  };
+}
+
+function storageObjectPath(userId: string, value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const raw = value.trim();
+  if (!raw || raw.includes("\0") || raw.includes("\\")) return null;
+
+  let objectPath = raw;
+  if (raw.includes("://") || raw.startsWith("/")) {
+    let pathname = "";
+    try {
+      pathname = new URL(raw, "https://storage.local").pathname;
+    } catch {
+      return null;
+    }
+    const marker = `/${UPLOAD_BUCKET}/`;
+    const index = pathname.indexOf(marker);
+    if (index === -1) return null;
+    objectPath = pathname
+      .slice(index + marker.length)
+      .split("/")
+      .map((part) => {
+        try {
+          return decodeURIComponent(part);
+        } catch {
+          return "";
+        }
+      })
+      .join("/");
+  }
+
+  const normalized = objectPath.replace(/^\/+/, "");
+  const prefix = `${userId}/`;
+  if (!normalized.startsWith(prefix)) return null;
+  const segments = normalized.slice(prefix.length).split("/");
+  if (segments.some((segment) => !isSafeSegment(segment))) return null;
+  return prefix + segments.join("/");
+}
+
+async function listStoragePage(folder: string, offset: number): Promise<any[]> {
+  const res = await fetch(`${SUPABASE_URL}/storage/v1/object/list/${UPLOAD_BUCKET}`, {
+    method: "POST",
+    headers: serviceHeaders(true),
+    body: JSON.stringify({
+      prefix: folder,
+      limit: 100,
+      offset,
+      sortBy: { column: "name", order: "asc" },
+    }),
+  });
+  if (!res.ok) throw new VideoDeletionError(`storage list failed: ${res.status}`);
+  const body = await res.json().catch(() => null);
+  if (!Array.isArray(body)) throw new VideoDeletionError("storage list returned an unexpected payload");
+  return body;
+}
+
+async function walkUploadFolder(userId: string, folder: string, files: string[], depth: number): Promise<void> {
+  if (folder !== userId && !folder.startsWith(`${userId}/`)) {
+    throw new VideoDeletionError("refusing to list a folder outside the user prefix");
+  }
+  if (depth > 4) throw new VideoDeletionError("storage folder is too deep");
+
+  const children: string[] = [];
+  for (let page = 0; page < 100; page++) {
+    const items = await listStoragePage(folder, page * 100);
+    for (const item of items) {
+      const name = typeof item?.name === "string" ? item.name : "";
+      if (!isSafeSegment(name)) continue;
+      const full = `${folder}/${name}`;
+      if (!full.startsWith(`${userId}/`)) continue;
+      if (item?.id != null) files.push(full);
+      else children.push(full);
+    }
+    if (items.length < 100) {
+      for (const child of children) await walkUploadFolder(userId, child, files, depth + 1);
+      return;
+    }
+  }
+  throw new VideoDeletionError("storage list exceeded page cap");
+}
+
+async function referencedStoragePaths(userId: string): Promise<string[]> {
+  const paths: string[] = [];
+  const select = VIDEO_FILE_COLUMNS.join(",");
+  const pageSize = 1000;
+  for (let offset = 0; offset < 100000; offset += pageSize) {
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/videos?user_id=eq.${encodeURIComponent(userId)}&select=${select}&limit=${pageSize}&offset=${offset}`,
+      { headers: serviceHeaders(false) }
+    );
+    if (!res.ok) throw new VideoDeletionError(`video lookup failed: ${res.status}`);
+    const rows = await res.json().catch(() => null);
+    if (!Array.isArray(rows)) throw new VideoDeletionError("video lookup returned an unexpected payload");
+    for (const row of rows) {
+      for (const column of VIDEO_FILE_COLUMNS) {
+        const path = storageObjectPath(userId, row?.[column]);
+        if (path) paths.push(path);
+      }
+    }
+    if (rows.length < pageSize) break;
+  }
+  return paths;
+}
+
+async function deleteStorageObjects(paths: string[]): Promise<void> {
+  for (let index = 0; index < paths.length; index += 100) {
+    const prefixes = paths.slice(index, index + 100);
+    const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${UPLOAD_BUCKET}`, {
+      method: "DELETE",
+      headers: serviceHeaders(true),
+      body: JSON.stringify({ prefixes }),
+    });
+    if (!res.ok) throw new VideoDeletionError(`storage delete failed: ${res.status}`);
+  }
+}
+
+async function deleteVideoRows(userId: string): Promise<void> {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/videos?user_id=eq.${encodeURIComponent(userId)}`, {
+    method: "DELETE",
+    headers: { ...serviceHeaders(false), Prefer: "return=minimal" },
+  });
+  if (!res.ok) throw new VideoDeletionError(`video delete failed: ${res.status}`);
+}
+
+async function deleteCreatedVideos(userId: string): Promise<void> {
+  try {
+    if (!isUuid(userId)) throw new VideoDeletionError("refusing to delete videos for an invalid user id");
+    if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) throw new VideoDeletionError("missing supabase config");
+
+    const listed: string[] = [];
+    await walkUploadFolder(userId, userId, listed, 0);
+    const paths = [...new Set([...listed, ...(await referencedStoragePaths(userId))])];
+    await deleteStorageObjects(paths);
+    await deleteVideoRows(userId);
+    console.log(`Deleted created videos for ${userId}: files=${paths.length}`);
+  } catch (error) {
+    if (error instanceof VideoDeletionError) throw error;
+    console.error("deleteCreatedVideos error:", error instanceof Error ? error.message : "error");
+    throw new VideoDeletionError("video deletion failed");
+  }
+}
+
+async function handleSubscriptionUpdated(subscription: any, previous: any) {
   try {
     const subscriptionId = asStripeId(subscription?.id);
     const customerId = asStripeId(subscription?.customer);
@@ -510,9 +722,14 @@ async function handleSubscriptionUpdated(subscription: any) {
     }
 
     await patchProfile(profile.id, update);
+    if (shouldDeleteVideosOnSubscriptionUpdate(subscription, previous)) {
+      console.log(`Customer confirmed cancellation for ${profile.id}; deleting created videos`);
+      await deleteCreatedVideos(profile.id);
+    }
     console.log(`Subscription updated for ${profile.id}: status=${subscription.status}`);
   } catch (error) {
-    console.error("handleSubscriptionUpdated error:", error);
+    console.error("handleSubscriptionUpdated error:", error instanceof Error ? error.message : "error");
+    if (error instanceof VideoDeletionError) throw error;
   }
 }
 
@@ -532,9 +749,14 @@ async function handleSubscriptionDeleted(subscription: any) {
       videos_limit: 0,
       credits_limit: 0,
     });
+    if (shouldDeleteVideosOnSubscriptionDelete(subscription)) {
+      console.log(`Customer confirmed immediate cancellation for ${profile.id}; deleting created videos`);
+      await deleteCreatedVideos(profile.id);
+    }
     console.log(`Subscription canceled for ${profile.id}`);
   } catch (error) {
-    console.error("handleSubscriptionDeleted error:", error);
+    console.error("handleSubscriptionDeleted error:", error instanceof Error ? error.message : "error");
+    if (error instanceof VideoDeletionError) throw error;
   }
 }
 
