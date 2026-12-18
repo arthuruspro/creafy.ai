@@ -280,12 +280,12 @@ export default function PricingPage() {
             <div className="px-8 py-6 md:py-4">
               <ul className="space-y-3.5 md:space-y-2.5 text-left">
                 {[
-                  "20 videos per month",
-                  "1000+ AI actors & voices",
+                  "Up to 20 videos /mo",
                   "Create your own actor",
                   "Face & body swap",
                   "Product Ad",
                   "Video Translator",
+                  "1000+ AI actors & voices",
                   "35+ languages available",
                 ].map((feat, i) => (
                   <li key={i} className="flex items-center gap-3">
