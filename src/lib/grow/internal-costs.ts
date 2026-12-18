@@ -5,6 +5,7 @@ export type VideoCostInput = {
   duration_seconds: number | string | null;
   estimated_cost_usd: number | string | null;
   credits_charged?: number | string | null;
+  voice_swap_enabled?: boolean | null;
 };
 
 export type PaymentCostInput = {
@@ -44,9 +45,12 @@ export type InternalCostProvider = {
 
 // US$ 0.12/s. Keep this equal to BODY_SWAP_USD_PER_SECOND in src/lib/credits.ts.
 const BODY_SWAP_USD_PER_SECOND = 0.12;
+// Face swap US$ 0.01/s plus optional elevenlabs/voice-changer US$ 0.004/s.
+const FACE_AND_VOICE_USD_PER_SECOND = 0.014;
 
 const LABELS: Record<string, string> = {
-  wavespeed: "Face Swap (WaveSpeedAI · US$ 0.01/s · 1 cr/s)",
+  wavespeed:
+    "Face Swap (WaveSpeedAI · US$ 0.01/s · 1 cr/s; optional Voice Changer elevenlabs/voice-changer US$ 0.004/s, total US$ 0.014/s, ceil(duration × 1.4) cr, max 5 min)",
   body_swap: "Body Swap (Pruna P-Video-2-Pro Replace, 1080p · US$ 0.12/s · 12 créditos/s)",
   heygen: "Talking Photo (HeyGen · US$ 0.05/s · 5 cr/s)",
   elevenlabs: "ElevenLabs",
@@ -135,7 +139,8 @@ export function resolveVideoCost(row: VideoCostInput): { provider: string; secon
   }
   if (wavespeed) {
     const seconds = hasDuration ? duration : 30;
-    return { provider, seconds, costUsd: seconds * 0.01 };
+    const rate = row.voice_swap_enabled === true ? FACE_AND_VOICE_USD_PER_SECOND : 0.01;
+    return { provider, seconds, costUsd: seconds * rate };
   }
   if (heygen) {
     return { provider, seconds: 10, costUsd: 0.5 };

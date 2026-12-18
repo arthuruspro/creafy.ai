@@ -125,6 +125,37 @@ test("body swap is tracked apart from face swap at US$ 0.12 per second", () => {
   );
 });
 
+test("optional voice changer is US$ 0.014/s on top of face swap", () => {
+  assert.equal(
+    providerLabel("wavespeed"),
+    "Face Swap (WaveSpeedAI · US$ 0.01/s · 1 cr/s; optional Voice Changer elevenlabs/voice-changer US$ 0.004/s, total US$ 0.014/s, ceil(duration × 1.4) cr, max 5 min)",
+  );
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "wavespeed",
+      type: "face_swap",
+      duration_seconds: 10,
+      estimated_cost_usd: 0.14,
+      credits_charged: 14,
+      voice_swap_enabled: true,
+    }),
+    { provider: "wavespeed", seconds: 10, costUsd: 0.14 },
+  );
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "wavespeed",
+      type: "face_swap",
+      duration_seconds: 10,
+      estimated_cost_usd: null,
+      credits_charged: 0,
+      voice_swap_enabled: true,
+    }),
+    { provider: "wavespeed", seconds: 10, costUsd: 0.14 },
+  );
+});
+
 test("missing costs fall back to credits, then the legacy provider rates", () => {
   assert.deepEqual(
     resolveVideoCost({
