@@ -949,7 +949,7 @@ function InternalCostsPanel({ data, error, loading }: { data: InternalCosts | nu
       <div>
         <h2 className="text-[16px] font-extrabold text-[#1a1a1a]">Custos Internos (APIs)</h2>
         <p className="mt-1 max-w-3xl text-[12px] leading-relaxed text-[#888]">
-          Custo das APIs de vídeo no período, em BRL pela taxa USD/BRL do topo. Receita e margem usam os pagamentos desse mesmo período. HeyGen novo é estimado pelo roteiro (~2,5 palavras/s, US$ 0,50/min, mínimo US$ 0,10). WaveSpeedAI é US$ 0,01/s. Linhas antigas sem custo salvo usam US$ 0,25 no HeyGen e, na WaveSpeed, a duração salva ou 30s.
+          Custo das APIs de vídeo no período, em BRL pela taxa USD/BRL do topo. Receita e margem usam os pagamentos desse mesmo período. HeyGen Avatar 6 Turbo ($0.05/s · $3.00/min): com duração, US$ 0,05 × segundos; sem duração, o custo salvo do roteiro (~2,5 palavras/s) ou, se não houver, ~10s = US$ 0,50. WaveSpeedAI Face Swap ($0.01/s · $0.60/min): custo salvo, ou a duração × US$ 0,01 (30s se a duração não existir).
         </p>
       </div>
       {loading && !data && <p className="text-[13px] text-[#999]">Carregando custos…</p>}
