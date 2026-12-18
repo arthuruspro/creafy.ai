@@ -1,0 +1,88 @@
+/*
+  Monthly Pro credits. 1 credit = US$ 0.01 of real API cost.
+  Pro is US$ 29/month = 1,000 credits, reset every billing period (they do not accumulate).
+
+  Face Swap (WaveSpeedAI video-face-swap) is 1 credit per second.
+  Talking Photo (HeyGen Avatar 6 Turbo 1080p) is 5 credits per second (US$ 0.05/s).
+  Talking Photo seconds are estimated at ~15 characters of script per second.
+*/
+
+export const PRO_CREDITS_LIMIT = 1000;
+export const CREDIT_USD = 0.01;
+
+export const FACE_SWAP_CREDITS_PER_SECOND = 1;
+export const TALKING_PHOTO_CREDITS_PER_SECOND = 5;
+export const TALKING_PHOTO_CHARS_PER_SECOND = 15;
+export const TALKING_PHOTO_USD_PER_SECOND = TALKING_PHOTO_CREDITS_PER_SECOND * CREDIT_USD;
+
+export const MIN_FACE_SWAP_SECONDS = 3;
+export const MAX_FACE_SWAP_SECONDS = 600;
+export const MAX_TALKING_PHOTO_CHARS = 5000;
+
+export type CreditBalance = {
+  success: boolean;
+  credits_used: number | null;
+  credits_limit: number | null;
+  credits_remaining: number | null;
+};
+
+export function faceSwapDurationError(durationSeconds: unknown): string | null {
+  if (typeof durationSeconds !== "number" || !Number.isFinite(durationSeconds)) {
+    return "duration_seconds is required";
+  }
+  if (durationSeconds < MIN_FACE_SWAP_SECONDS || durationSeconds > MAX_FACE_SWAP_SECONDS) {
+    return "Videos must be between 3 seconds and 10 minutes";
+  }
+  return null;
+}
+
+export function faceSwapCredits(durationSeconds: number): number {
+  return Math.ceil(durationSeconds) * FACE_SWAP_CREDITS_PER_SECOND;
+}
+
+export function talkingPhotoSecondsFromScript(script: string): number {
+  const charCount = script.trim().length;
+  return Math.max(1, Math.ceil(charCount / TALKING_PHOTO_CHARS_PER_SECOND));
+}
+
+export function talkingPhotoCreditsFromScript(script: string): number {
+  return talkingPhotoSecondsFromScript(script) * TALKING_PHOTO_CREDITS_PER_SECOND;
+}
+
+export function talkingPhotoCreditsFromDuration(durationSeconds: number): number {
+  return Math.ceil(durationSeconds) * TALKING_PHOTO_CREDITS_PER_SECOND;
+}
+
+export function creditsToUsd(credits: number): number {
+  return Number((credits * CREDIT_USD).toFixed(4));
+}
+
+export function insufficientCreditsPayload(creditsRequired: number, balance: CreditBalance) {
+  const credits_remaining = balance.credits_remaining ?? 0;
+  const credits_limit = balance.credits_limit ?? 0;
+  return {
+    error: "insufficient_credits" as const,
+    message: `Not enough credits for this video. It costs ${creditsRequired} credits and you have ${credits_remaining} of ${credits_limit} remaining this month.`,
+    credits_required: creditsRequired,
+    credits_remaining,
+    credits_limit,
+  };
+}
+
+export function parseCreditBalance(body: unknown): CreditBalance | null {
+  if (!body || typeof body !== "object") return null;
+  const record = body as Record<string, unknown>;
+  if (typeof record.success !== "boolean") return null;
+  return {
+    success: record.success,
+    credits_used: integerOrNull(record.credits_used),
+    credits_limit: integerOrNull(record.credits_limit),
+    credits_remaining: integerOrNull(record.credits_remaining),
+  };
+}
+
+function integerOrNull(value: unknown): number | null {
+  if (typeof value === "number" && Number.isInteger(value)) return value;
+  if (typeof value === "string" && /^-?\d+$/.test(value)) return Number(value);
+  return null;
+}

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHmac, createHash } from "crypto";
+import { PRO_CREDITS_LIMIT } from "../../../lib/credits";
 import { sendMetaCapiEvent } from "../../../lib/meta-capi";
 import {
   PAYMENT_ATTRIBUTION_KEYS,
@@ -12,7 +13,8 @@ import {
 
   checkout.session.completed:
   1. Cria conta no Supabase (ou encontra existente) via Admin API
-  2. Marca o profile como Pro (20 videos/mes, subscription ativa) e grava a atribuicao
+  2. Marca o profile como Pro (1.000 creditos/mes, sem acumular, subscription ativa) e grava a atribuicao.
+     videos_limit legado continua sendo gravado para compatibilidade.
   3. Grava a linha em public.payments (is_renewal false)
   4. Gera magic link de auto-login e envia por email
   5. Envia Purchase event pro Meta CAPI (somente neste evento)
@@ -236,6 +238,8 @@ async function updateProfileStripeIds(
     const updateData: any = {
       plan: "pro",
       videos_limit: 20,
+      credits_used: 0,
+      credits_limit: PRO_CREDITS_LIMIT,
       subscription_status: "active",
       cancel_at_period_end: false,
     };
@@ -277,6 +281,8 @@ async function updateProfileStripeIds(
         const basicData: any = {
           plan: "pro",
           videos_limit: 20,
+          credits_used: 0,
+          credits_limit: PRO_CREDITS_LIMIT,
           subscription_status: "active",
           cancel_at_period_end: false,
         };
@@ -432,6 +438,7 @@ async function handleSubscriptionDeleted(subscription: any) {
       subscription_status: "canceled",
       cancel_at_period_end: false,
       videos_limit: 0,
+      credits_limit: 0,
     });
     console.log(`Subscription canceled for ${userId}`);
   } catch (error) {
@@ -476,6 +483,8 @@ async function resetRenewalQuota(invoice: any) {
 
     const update: any = {
       videos_used: 0,
+      credits_used: 0,
+      credits_limit: PRO_CREDITS_LIMIT,
       billing_cycle_start: new Date().toISOString(),
       subscription_status: "active",
     };

@@ -1,6 +1,12 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  CREDIT_USD,
+  FACE_SWAP_CREDITS_PER_SECOND,
+  PRO_CREDITS_LIMIT,
+  TALKING_PHOTO_CREDITS_PER_SECOND,
+} from "@/lib/credits";
 
 type RangeKey = "today" | "yesterday" | "7d" | "30d" | "max";
 type TabKey = "campaigns" | "adsets" | "ads" | "accounts" | "costs";
@@ -95,11 +101,12 @@ type SyncResult = {
   }[];
 };
 
-type CostProviderSlice = { videos: number; cost_brl: number };
+type CostProviderSlice = { videos: number; cost_brl: number; credits_charged: number };
 
 type InternalCosts = {
   totals: {
     videos_count: number;
+    credits_charged: number;
     total_cost_usd: number;
     total_cost_brl: number;
     avg_cost_per_user_brl: number;
@@ -110,6 +117,7 @@ type InternalCosts = {
     label: string;
     videos_count: number;
     total_seconds: number;
+    credits_charged: number;
     cost_usd: number;
     cost_brl: number;
   }[];
@@ -117,6 +125,7 @@ type InternalCosts = {
     user_id: string;
     email: string | null;
     videos_count: number;
+    credits_charged: number;
     providers: Record<string, CostProviderSlice>;
     total_cost_usd: number;
     total_cost_brl: number;
@@ -179,6 +188,10 @@ function moneyOrDash(value: number | null | undefined): string {
 
 function usd(value: number): string {
   return `US$ ${value.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function credits(value: number): string {
+  return `${value.toLocaleString("pt-BR")} cr`;
 }
 
 function statusClass(status: string | null): string {
@@ -949,7 +962,7 @@ function InternalCostsPanel({ data, error, loading }: { data: InternalCosts | nu
       <div>
         <h2 className="text-[16px] font-extrabold text-[#1a1a1a]">Custos Internos (APIs)</h2>
         <p className="mt-1 max-w-3xl text-[12px] leading-relaxed text-[#888]">
-          Custo das APIs de vídeo no período, em BRL pela taxa USD/BRL do topo. Receita e margem usam os pagamentos desse mesmo período. HeyGen Avatar 6 Turbo ($0.05/s · $3.00/min): com duração, US$ 0,05 × segundos; sem duração, o custo salvo do roteiro (~2,5 palavras/s) ou, se não houver, ~10s = US$ 0,50. WaveSpeedAI Face Swap ($0.01/s · $0.60/min): custo salvo, ou a duração × US$ 0,01 (30s se a duração não existir).
+          Pro é US$ 29/mês e inclui {PRO_CREDITS_LIMIT.toLocaleString("pt-BR")} créditos por mês, sem acumular. 1 crédito = {usd(CREDIT_USD)} de custo real de API (teto de {usd(PRO_CREDITS_LIMIT * CREDIT_USD)} por mês). Face Swap custa {FACE_SWAP_CREDITS_PER_SECOND} crédito/segundo (WaveSpeedAI {usd(0.01)}/s). Talking Photo (HeyGen Avatar 6 Turbo 1080p) custa {TALKING_PHOTO_CREDITS_PER_SECOND} créditos/segundo ({usd(0.05)}/s). Créditos debitados ficam ao lado do custo real: HeyGen com duração usa {usd(0.05)} × segundos; sem duração, o custo salvo ou ~10s = {usd(0.5)}. WaveSpeed usa o custo salvo ou a duração × {usd(0.01)} (30s se a duração não existir).
         </p>
       </div>
       {loading && !data && <p className="text-[13px] text-[#999]">Carregando custos…</p>}
@@ -959,18 +972,19 @@ function InternalCostsPanel({ data, error, loading }: { data: InternalCosts | nu
           {(data.warnings || []).map((warning) => (
             <p key={warning} className="text-[13px] text-amber-700">{warning}</p>
           ))}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <Kpi label="Custo total de APIs" value={money(data.totals.total_cost_brl)} detail={usd(data.totals.total_cost_usd)} />
+            <Kpi label="Créditos debitados" value={credits(data.totals.credits_charged)} detail={`${usd(data.totals.credits_charged * CREDIT_USD)} no valor do crédito`} />
             <Kpi label="Custo médio por usuário" value={money(data.totals.avg_cost_per_user_brl)} detail="Usuários com vídeo no período" />
             <Kpi label="Total de vídeos gerados" value={data.totals.videos_count.toLocaleString("pt-BR")} detail="No período selecionado" />
           </div>
 
           <div className="w-full max-w-full overflow-x-auto rounded-2xl border border-gray-100 bg-white shadow-sm">
-            <table className="w-full min-w-[640px]">
+            <table className="w-full min-w-[760px]">
               <caption className="px-4 py-3 text-left text-[13px] font-semibold text-[#1a1a1a]">Gastos por API</caption>
               <thead>
                 <tr className="border-b border-gray-100 text-left">
-                  {["API", "Vídeos", "Segundos", "Custo US$", "Custo R$"].map((label) => (
+                  {["API", "Vídeos", "Segundos", "Créditos", "Custo US$", "Custo R$"].map((label) => (
                     <th key={label} className="px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-[#999]">{label}</th>
                   ))}
                 </tr>
@@ -981,13 +995,14 @@ function InternalCostsPanel({ data, error, loading }: { data: InternalCosts | nu
                     <td className="px-4 py-3 text-[14px] font-medium text-[#1a1a1a]">{row.label}</td>
                     <td className="px-4 py-3 text-[14px]">{row.videos_count.toLocaleString("pt-BR")}</td>
                     <td className="px-4 py-3 text-[14px]">{row.total_seconds.toLocaleString("pt-BR")}</td>
+                    <td className="px-4 py-3 text-[14px]">{row.credits_charged.toLocaleString("pt-BR")}</td>
                     <td className="px-4 py-3 text-[14px]">{usd(row.cost_usd)}</td>
                     <td className="px-4 py-3 text-[14px] font-semibold">{money(row.cost_brl)}</td>
                   </tr>
                 ))}
                 {data.by_provider.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="px-4 py-10 text-center text-[14px] text-[#999]">Nenhum vídeo gerado neste período.</td>
+                    <td colSpan={6} className="px-4 py-10 text-center text-[14px] text-[#999]">Nenhum vídeo gerado neste período.</td>
                   </tr>
                 )}
               </tbody>
@@ -995,11 +1010,11 @@ function InternalCostsPanel({ data, error, loading }: { data: InternalCosts | nu
           </div>
 
           <div className="w-full max-w-full overflow-x-auto rounded-2xl border border-gray-100 bg-white shadow-sm">
-            <table className="w-full min-w-[860px]">
+            <table className="w-full min-w-[980px]">
               <caption className="px-4 py-3 text-left text-[13px] font-semibold text-[#1a1a1a]">Gastos por Usuário</caption>
               <thead>
                 <tr className="border-b border-gray-100 text-left">
-                  {["Usuário", "Vídeos", "Por API", "Total API R$", "Receita R$", "Margem R$"].map((label) => (
+                  {["Usuário", "Vídeos", "Créditos", "Por API", "Total API R$", "Receita R$", "Margem R$"].map((label) => (
                     <th key={label} className="px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-[#999]">{label}</th>
                   ))}
                 </tr>
@@ -1012,6 +1027,7 @@ function InternalCostsPanel({ data, error, loading }: { data: InternalCosts | nu
                       <div className="max-w-[240px] truncate text-[11px] text-[#999]">{row.user_id}</div>
                     </td>
                     <td className="px-4 py-3 text-[14px]">{row.videos_count.toLocaleString("pt-BR")}</td>
+                    <td className="px-4 py-3 text-[14px]">{row.credits_charged.toLocaleString("pt-BR")}</td>
                     <td className="px-4 py-3 text-[13px] text-[#555]">{providerCostBreakdown(row.providers, labels)}</td>
                     <td className="px-4 py-3 text-[14px] font-semibold">{money(row.total_cost_brl)}</td>
                     <td className="px-4 py-3 text-[14px]">{money(row.revenue_brl)}</td>
@@ -1020,7 +1036,7 @@ function InternalCostsPanel({ data, error, loading }: { data: InternalCosts | nu
                 ))}
                 {data.by_user.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-4 py-10 text-center text-[14px] text-[#999]">Nenhum usuário com vídeo neste período.</td>
+                    <td colSpan={7} className="px-4 py-10 text-center text-[14px] text-[#999]">Nenhum usuário com vídeo neste período.</td>
                   </tr>
                 )}
               </tbody>
@@ -1035,7 +1051,7 @@ function InternalCostsPanel({ data, error, loading }: { data: InternalCosts | nu
 function providerCostBreakdown(providers: Record<string, CostProviderSlice>, labels: Map<string, string>): string {
   const parts = Object.entries(providers)
     .sort((a, b) => b[1].cost_brl - a[1].cost_brl || a[0].localeCompare(b[0]))
-    .map(([key, value]) => `${labels.get(key) || key} ${money(value.cost_brl)}`);
+    .map(([key, value]) => `${labels.get(key) || key} ${money(value.cost_brl)} · ${value.credits_charged.toLocaleString("pt-BR")} cr`);
   return parts.join(" · ") || "—";
 }
 

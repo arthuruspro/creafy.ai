@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import { deductCredits, refundCredits } from "../../../lib/credit-ledger";
+import {
+  creditsToUsd,
+  faceSwapCredits,
+  faceSwapDurationError,
+  insufficientCreditsPayload,
+} from "../../../lib/credits";
 
 /*
-  Face Swap — troca o rosto de um vídeo via WaveSpeedAI. Teto rígido de 60 segundos.
+  Face Swap — troca o rosto de um vídeo via WaveSpeedAI.
 
   POST /api/face-swap
   Authorization: Bearer <supabase_jwt>
@@ -10,10 +17,10 @@ import { NextRequest, NextResponse } from "next/server";
   Fluxo:
   1. Valida auth
   2. Garante que os dois paths ficam na pasta do próprio usuário
-  3. Recusa duração <= 0 ou acima de 60s
-  4. Checa assinatura e quota (igual generate-video)
+  3. Aceita 3s..600s. O upload (upload-url) limita o arquivo a 100 MB.
+  4. Checa assinatura e debita 1 crédito por segundo (arredondado para cima) antes da WaveSpeed
   5. Gera URLs de leitura de 1h e chama WaveSpeed video-face-swap uma vez
-  6. Insere em videos (type face_swap) e incrementa videos_used
+  6. Se a WaveSpeed não criar o job, devolve os créditos. Senão grava videos.credits_charged
 
   Env vars: WAVESPEED_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 */
@@ -23,7 +30,6 @@ const SUPABASE_URL = (process.env.SUPABASE_URL || "").trim();
 const SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
 
 const BUCKET = "creafy-uploads";
-const MAX_DURATION_SECONDS = 60;
 const SIGNED_READ_TTL_SECONDS = 3600;
 const WAVESPEED_FACE_SWAP_URL = "https://api.wavespeed.ai/api/v3/wavespeed-ai/video-face-swap";
 
@@ -111,6 +117,23 @@ function readPredictionId(body: any): string {
 }
 
 export async function POST(req: NextRequest) {
+  let chargedUserId: string | null = null;
+  let chargedAmount = 0;
+  let jobCreated = false;
+
+  // No video row exists until WaveSpeed returns a job id. Refund the profile charge
+  // directly; video-status claims credits_refunded before any later refund.
+  const releaseUnstartedCharge = async () => {
+    if (!chargedUserId || chargedAmount <= 0 || jobCreated) return;
+    const userId = chargedUserId;
+    const amount = chargedAmount;
+    chargedAmount = 0;
+    const refunded = await refundCredits(supabaseFetch, userId, amount);
+    if (refunded !== "applied") {
+      console.error(`CREDIT_REFUND_FAILED user=${userId} amount=${amount} result=${refunded}`);
+    }
+  };
+
   try {
     if (!WAVESPEED_API_KEY || !SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
       console.error("Missing env vars for face-swap");
@@ -161,20 +184,15 @@ export async function POST(req: NextRequest) {
       return jsonResponse({ error: "Invalid file path" }, 403);
     }
 
-    // 3. Teto rígido de 60 segundos.
-    if (typeof durationSeconds !== "number" || !Number.isFinite(durationSeconds)) {
-      return jsonResponse({ error: "duration_seconds is required" }, 400);
-    }
-    if (durationSeconds <= 0) {
-      return jsonResponse({ error: "duration_seconds must be greater than 0" }, 400);
-    }
-    if (durationSeconds > MAX_DURATION_SECONDS) {
-      return jsonResponse({ error: "Videos must be 60 seconds or shorter" }, 400);
+    // 3. WaveSpeed aceita de 3 segundos a 10 minutos.
+    const durationError = faceSwapDurationError(durationSeconds);
+    if (durationError) {
+      return jsonResponse({ error: durationError }, 400);
     }
 
-    // 4. Checar quota
+    // 4. Checar assinatura. O débito acontece depois, na RPC atômica.
     const profileRes = await supabaseFetch(
-      `/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=videos_used,videos_limit,subscription_status`
+      `/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=subscription_status`
     );
     const profiles = await profileRes.json();
     if (!profiles || profiles.length === 0) {
@@ -182,7 +200,7 @@ export async function POST(req: NextRequest) {
     }
     const profile = profiles[0];
 
-    // Block lapsed subscriptions before WaveSpeed or quota increment.
+    // Block lapsed subscriptions before WaveSpeed or the credit deduction.
     // active, trialing, and null/undefined stay allowed for older profiles.
     const subscriptionStatus = profile.subscription_status;
     if (
@@ -193,11 +211,7 @@ export async function POST(req: NextRequest) {
       return jsonResponse({ error: "Subscription inactive" }, 403);
     }
 
-    if (profile.videos_used >= profile.videos_limit) {
-      return jsonResponse({ error: "Video limit reached. Upgrade your plan for more videos." }, 403);
-    }
-
-    // 5. URLs de leitura (1h) e submit na WaveSpeed. Não repetir o POST: um retry cobra de novo.
+    // 5. URLs de leitura (1h). Não repetir o POST da WaveSpeed: um retry cobra de novo.
     const signedVideoUrl = await createSignedReadUrl(sourceVideoPath);
     const signedFaceUrl = await createSignedReadUrl(faceImagePath);
     if (!signedVideoUrl || !signedFaceUrl) {
@@ -207,6 +221,18 @@ export async function POST(req: NextRequest) {
       console.error("Signed read URL is not a valid https URL");
       return jsonResponse({ error: "Could not read uploaded files" }, 500);
     }
+
+    const creditsRequired = faceSwapCredits(durationSeconds);
+    const deducted = await deductCredits(supabaseFetch, userId, creditsRequired);
+    if (!deducted) return jsonResponse({ error: "Server error" }, 500);
+    if (!deducted.success) {
+      if (deducted.credits_used == null && deducted.credits_limit == null) {
+        return jsonResponse({ error: "Profile not found" }, 404);
+      }
+      return jsonResponse(insufficientCreditsPayload(creditsRequired, deducted), 402);
+    }
+    chargedUserId = userId;
+    chargedAmount = creditsRequired;
 
     const wavespeedRes = await fetch(WAVESPEED_FACE_SWAP_URL, {
       method: "POST",
@@ -226,9 +252,11 @@ export async function POST(req: NextRequest) {
       const wavespeedError =
         wavespeedData?.message || wavespeedData?.error || wavespeedData?.data?.error || wavespeedRes.status;
       console.error("WaveSpeed face swap failed:", wavespeedError);
+      await releaseUnstartedCharge();
       return jsonResponse({ error: "Video generation failed. Please try again." }, 502);
     }
 
+    jobCreated = true;
     console.log(`WaveSpeed face swap created: ${providerJobId}`);
 
     // 6. Inserir video. script é NOT NULL; face swap não tem roteiro.
@@ -246,8 +274,9 @@ export async function POST(req: NextRequest) {
         source_video_path: sourceVideoPath,
         face_image_path: faceImagePath,
         duration_seconds: Math.ceil(durationSeconds),
-        // WaveSpeedAI video-face-swap is $0.01 per second of source video.
-        estimated_cost_usd: Number((durationSeconds * 0.01).toFixed(4)),
+        // 1 credit per rounded-up second, and 1 credit = US$ 0.01.
+        credits_charged: creditsRequired,
+        estimated_cost_usd: creditsToUsd(creditsRequired),
       }),
     });
 
@@ -255,25 +284,23 @@ export async function POST(req: NextRequest) {
     const videoId = insertedVideos?.[0]?.id;
 
     if (!insertRes.ok || !videoId) {
-      console.error("Failed to insert face swap video:", insertRes.status);
+      console.error(
+        `WaveSpeed job ${providerJobId} was created but the video row was not saved. Credits remain charged.`,
+        insertRes.status,
+      );
       return jsonResponse({ error: "Failed to save video" }, 500);
-    }
-
-    // 7. Incrementar videos_used
-    const incrementRes = await supabaseFetch("/rest/v1/rpc/increment_videos_used", {
-      method: "POST",
-      body: JSON.stringify({ user_id_param: userId }),
-    });
-    if (!incrementRes.ok) {
-      console.error("Failed to increment videos_used:", incrementRes.status);
     }
 
     return jsonResponse({
       video_id: videoId,
       status: "processing",
+      credits_charged: creditsRequired,
+      credits_remaining: deducted.credits_remaining ?? 0,
+      credits_limit: deducted.credits_limit ?? 0,
     });
   } catch (error) {
     console.error("face-swap error:", error);
+    await releaseUnstartedCharge();
     return jsonResponse({ error: "Server error" }, 500);
   }
 }
