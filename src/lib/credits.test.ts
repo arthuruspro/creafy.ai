@@ -9,8 +9,15 @@ import {
   BODY_SWAP_USD_PER_SECOND,
   bodySwapCredits,
   bodySwapDurationError,
+  FACE_AND_VOICE_USD_PER_SECOND,
+  FACE_SWAP_USD_PER_SECOND,
+  MAX_FACE_AND_VOICE_SECONDS,
+  VOICE_CHANGER_USD_PER_SECOND,
   faceSwapCredits,
   faceSwapDurationError,
+  faceSwapWithVoiceCostUsd,
+  faceSwapWithVoiceCredits,
+  faceSwapWithVoiceDurationError,
   insufficientCreditsPayload,
   parseCreditBalance,
   talkingPhotoCreditsFromDuration,
@@ -35,6 +42,29 @@ test("face swap bills 1 credit per rounded-up second inside 3s..600s", () => {
   assert.equal(faceSwapCredits(3.1), 4);
   assert.equal(faceSwapCredits(600), 600);
   assert.equal(creditsToUsd(faceSwapCredits(10.2)), 0.11);
+});
+
+test("face and voice bills ceil(duration × 1.4) credits inside 3s..300s", () => {
+  assert.equal(FACE_SWAP_USD_PER_SECOND, 0.01);
+  assert.equal(VOICE_CHANGER_USD_PER_SECOND, 0.004);
+  assert.equal(FACE_AND_VOICE_USD_PER_SECOND, 0.014);
+  assert.equal(MAX_FACE_AND_VOICE_SECONDS, 300);
+  assert.equal(faceSwapWithVoiceDurationError(2.9), "Videos with voice swap must be between 3 seconds and 5 minutes");
+  assert.equal(faceSwapWithVoiceDurationError(300.01), "Videos with voice swap must be between 3 seconds and 5 minutes");
+  assert.equal(faceSwapWithVoiceDurationError(600), "Videos with voice swap must be between 3 seconds and 5 minutes");
+  assert.equal(faceSwapWithVoiceDurationError("10"), "duration_seconds is required");
+  assert.equal(faceSwapWithVoiceDurationError(3), null);
+  assert.equal(faceSwapWithVoiceDurationError(300), null);
+  assert.equal(faceSwapWithVoiceCredits(10), 14);
+  assert.equal(faceSwapWithVoiceCredits(30), 42);
+  assert.equal(faceSwapWithVoiceCredits(60), 84);
+  assert.equal(faceSwapWithVoiceCredits(300), 420);
+  assert.equal(faceSwapWithVoiceCredits(3), 5);
+  assert.equal(faceSwapWithVoiceCostUsd(10), 0.14);
+  assert.equal(faceSwapWithVoiceCostUsd(30), 0.42);
+  assert.equal(faceSwapWithVoiceCostUsd(60), 0.84);
+  assert.equal(faceSwapCredits(10), 10);
+  assert.equal(faceSwapDurationError(600), null);
 });
 
 test("body swap bills 12 credits per rounded-up second inside 1s..120s", () => {

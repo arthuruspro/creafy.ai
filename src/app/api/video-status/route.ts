@@ -1,6 +1,11 @@
+import { readFile, unlink } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { failVideoAndRefundCredits } from "../../../lib/credit-ledger";
 import { TALKING_PHOTO_USD_PER_SECOND } from "../../../lib/credits";
+import { downloadToFile, extractAudioMp3, muxVideoWithAudio } from "../../../lib/ffmpeg-media";
+import { advanceVoiceSwap, type PolledJob } from "../../../lib/voice-swap-pipeline";
 
 /*
   Video Status — polls o provider do vídeo e atualiza Supabase.
@@ -21,6 +26,11 @@ import { TALKING_PHOTO_USD_PER_SECOND } from "../../../lib/credits";
   completed/succeeded → status completed, video_url, face_swapped_video_url
   failed (e cancelled/timeout/deleted) → status failed, refund único de credits_charged
 
+  Face swap com voice_swap_enabled:
+  face_swapping → extrai o áudio, envia ao elevenlabs/voice-changer, vira voice_swapping
+  voice_swapping → muxa o vídeo com a voz nova (vídeo copiado, áudio aac) e completa
+  Um poll concorrente perde o update condicional de pipeline_stage e não avança de novo.
+
   Env vars: HEYGEN_API_KEY, WAVESPEED_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 */
 
@@ -28,6 +38,11 @@ const HEYGEN_API_KEY = process.env.HEYGEN_API_KEY || "";
 const WAVESPEED_API_KEY = (process.env.WAVESPEED_API_KEY || "").trim();
 const SUPABASE_URL = (process.env.SUPABASE_URL || "").trim();
 const SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+
+export const runtime = "nodejs";
+export const maxDuration = 300;
+
+const BUCKET = "creafy-uploads";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "https://app.creafy.ai",
@@ -122,7 +137,143 @@ async function refundSettledFailure(videoId: string, video: any) {
 // Terminal WaveSpeed failures besides `failed`. Stop polling; deletion and timeout do not recover.
 const WAVESPEED_FAILURE_STATUSES = new Set(["failed", "cancelled", "canceled", "timeout", "deleted"]);
 
+function encodedObjectPath(objectPath: string): string {
+  return objectPath.split("/").map((segment) => encodeURIComponent(segment)).join("/");
+}
+
+function resolveStorageUrl(relativeOrAbsolute: string): string {
+  const value = relativeOrAbsolute.replace(/\s+/g, "");
+  if (/^https?:\/\//i.test(value)) return value;
+  const base = `${SUPABASE_URL.trim().replace(/\/+$/, "")}/storage/v1`;
+  if (value.startsWith("/")) return `${base}${value}`;
+  return `${base}/${value}`;
+}
+
+async function createSignedReadUrl(objectPath: string, expiresIn: number): Promise<string | null> {
+  const signRes = await fetch(
+    `${SUPABASE_URL}/storage/v1/object/sign/${BUCKET}/${encodedObjectPath(objectPath)}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
+        apikey: SUPABASE_SERVICE_KEY,
+      },
+      body: JSON.stringify({ expiresIn }),
+    },
+  );
+  const signData = await signRes.json().catch(() => null);
+  const relative = signData?.signedURL || signData?.signedUrl;
+  if (!signRes.ok || typeof relative !== "string" || !relative) return null;
+  return resolveStorageUrl(relative);
+}
+
+async function uploadObject(localPath: string, objectPath: string, contentType: string): Promise<string> {
+  const bytes = await readFile(localPath);
+  const uploadRes = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${encodedObjectPath(objectPath)}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
+      apikey: SUPABASE_SERVICE_KEY,
+      "Content-Type": contentType,
+      "x-upsert": "true",
+    },
+    body: bytes,
+  });
+  if (!uploadRes.ok) {
+    console.error("Storage upload failed:", uploadRes.status);
+    throw new Error("Storage upload failed");
+  }
+  const ttl = contentType.startsWith("video/") ? 60 * 60 * 24 * 365 : 6 * 60 * 60;
+  const signed = await createSignedReadUrl(objectPath, ttl);
+  if (!signed) throw new Error("Could not sign uploaded file");
+  return signed;
+}
+
+async function pollWaveSpeedJob(jobId: string, product: string): Promise<PolledJob> {
+  const resultRes = await fetch(
+    `https://api.wavespeed.ai/api/v3/predictions/${encodeURIComponent(jobId)}/result`,
+    {
+      headers: { Authorization: `Bearer ${WAVESPEED_API_KEY}` },
+      cache: "no-store",
+    },
+  );
+  if (!resultRes.ok) {
+    console.error("WaveSpeed status check failed:", resultRes.status);
+    return { ok: false, status: "", outputUrl: "", errorMessage: "" };
+  }
+  const body = await resultRes.json().catch(() => null);
+  const task = readWaveSpeedTask(body);
+  const status = typeof task?.status === "string" ? task.status.toLowerCase() : "";
+  return {
+    ok: true,
+    status,
+    outputUrl: readOutputUrl(task, body),
+    errorMessage: readWaveSpeedError(task, status, product),
+  };
+}
+
+function readPredictionId(body: any): string {
+  const id = body?.data?.id ?? body?.id;
+  return typeof id === "string" ? id.trim() : "";
+}
+
+async function submitVoiceChanger(audioUrl: string, voiceId: string): Promise<{ ok: boolean; jobId: string }> {
+  const res = await fetch("https://api.wavespeed.ai/api/v3/elevenlabs/voice-changer", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${WAVESPEED_API_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ audio: audioUrl, voice_id: voiceId }),
+  });
+  const data = await res.json().catch(() => null);
+  const jobId = readPredictionId(data);
+  if (!res.ok || !jobId) {
+    console.error("WaveSpeed voice changer failed:", data?.message || data?.error || res.status);
+    return { ok: false, jobId: "" };
+  }
+  return { ok: true, jobId };
+}
+
+async function handleFaceVoiceSwap(videoId: string, video: any) {
+  if (video.status !== "processing") {
+    await refundSettledFailure(videoId, video);
+    return jsonResponse({
+      status: video.status,
+      video_url: video.video_url,
+      pipeline_stage: video.pipeline_stage,
+      ...(video.status === "failed" ? { error_message: video.error_message } : {}),
+    });
+  }
+
+  if (!WAVESPEED_API_KEY) {
+    console.error("Missing WAVESPEED_API_KEY for video-status");
+    return jsonResponse({ error: "Server error" }, 500);
+  }
+
+  const result = await advanceVoiceSwap(videoId, video, {
+    supabaseFetch,
+    pollJob: pollWaveSpeedJob,
+    signedReadUrl: (objectPath) => createSignedReadUrl(objectPath, 60 * 60),
+    extractAudio: extractAudioMp3,
+    uploadObject,
+    submitVoiceChanger,
+    download: downloadToFile,
+    mux: muxVideoWithAudio,
+    tmpPath: (name) => path.join(os.tmpdir(), name.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 120)),
+    cleanup: async (paths) => {
+      await Promise.all(paths.map((file) => unlink(file).catch(() => undefined)));
+    },
+  });
+  return jsonResponse(result.body, result.statusCode);
+}
+
 async function handleWaveSpeedVideo(videoId: string, video: any) {
+  if (video?.type === "face_swap" && video?.voice_swap_enabled === true) {
+    return handleFaceVoiceSwap(videoId, video);
+  }
+
   const product = video?.type === "body_swap" ? "Body swap" : "Face swap";
 
   if (video.status !== "processing") {

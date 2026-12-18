@@ -2,7 +2,9 @@
   Monthly Pro credits. 1 credit = US$ 0.01 of real API cost.
   Pro is US$ 29/month = 1,000 credits, reset every billing period (they do not accumulate).
 
-  Face Swap (WaveSpeedAI video-face-swap) is 1 credit per second.
+  Face Swap (WaveSpeedAI video-face-swap) is 1 credit per second (US$ 0.01/s).
+  Optional Voice Changer (WaveSpeedAI elevenlabs/voice-changer) adds US$ 0.004/s.
+  Face + Voice is US$ 0.014/s, charged as ceil(duration × 1.4) credits, max 5 minutes.
   Body Swap (WaveSpeedAI pruna-ai/p-video-2-pro/replace, 1080p) is 12 credits per second (US$ 0.12/s).
   Talking Photo (HeyGen Avatar 6 Turbo 1080p) is 5 credits per second (US$ 0.05/s).
   Talking Photo seconds are estimated at ~15 characters of script per second.
@@ -12,6 +14,9 @@ export const PRO_CREDITS_LIMIT = 1000;
 export const CREDIT_USD = 0.01;
 
 export const FACE_SWAP_CREDITS_PER_SECOND = 1;
+export const FACE_SWAP_USD_PER_SECOND = FACE_SWAP_CREDITS_PER_SECOND * CREDIT_USD;
+export const VOICE_CHANGER_USD_PER_SECOND = 0.004;
+export const FACE_AND_VOICE_USD_PER_SECOND = 0.014;
 export const BODY_SWAP_CREDITS_PER_SECOND = 12;
 export const TALKING_PHOTO_CREDITS_PER_SECOND = 5;
 export const TALKING_PHOTO_CHARS_PER_SECOND = 15;
@@ -20,6 +25,7 @@ export const BODY_SWAP_USD_PER_SECOND = BODY_SWAP_CREDITS_PER_SECOND * CREDIT_US
 
 export const MIN_FACE_SWAP_SECONDS = 3;
 export const MAX_FACE_SWAP_SECONDS = 600;
+export const MAX_FACE_AND_VOICE_SECONDS = 300;
 export const MIN_BODY_SWAP_SECONDS = 1;
 export const MAX_BODY_SWAP_SECONDS = 120;
 export const MAX_TALKING_PHOTO_CHARS = 5000;
@@ -43,6 +49,26 @@ export function faceSwapDurationError(durationSeconds: unknown): string | null {
 
 export function faceSwapCredits(durationSeconds: number): number {
   return Math.ceil(durationSeconds) * FACE_SWAP_CREDITS_PER_SECOND;
+}
+
+export function faceSwapWithVoiceDurationError(durationSeconds: unknown): string | null {
+  if (typeof durationSeconds !== "number" || !Number.isFinite(durationSeconds)) {
+    return "duration_seconds is required";
+  }
+  if (durationSeconds < MIN_FACE_SWAP_SECONDS || durationSeconds > MAX_FACE_AND_VOICE_SECONDS) {
+    return "Videos with voice swap must be between 3 seconds and 5 minutes";
+  }
+  return null;
+}
+
+// US$ 0.01 face swap + US$ 0.004 voice changer = 1.4 credits per second, rounded up.
+export function faceSwapWithVoiceCredits(durationSeconds: number): number {
+  const milliCredits = Math.round(durationSeconds * 1400);
+  return Math.max(1, Math.ceil(milliCredits / 1000));
+}
+
+export function faceSwapWithVoiceCostUsd(durationSeconds: number): number {
+  return Number((durationSeconds * FACE_AND_VOICE_USD_PER_SECOND).toFixed(4));
 }
 
 export function bodySwapDurationError(durationSeconds: unknown): string | null {

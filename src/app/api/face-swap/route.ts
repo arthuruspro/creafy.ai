@@ -1,26 +1,38 @@
 import { NextRequest, NextResponse } from "next/server";
-import { deductCredits, refundCredits } from "../../../lib/credit-ledger";
+import { deductCredits, failVideoAndRefundCredits, refundCredits } from "../../../lib/credit-ledger";
 import {
   creditsToUsd,
   faceSwapCredits,
   faceSwapDurationError,
+  faceSwapWithVoiceCostUsd,
+  faceSwapWithVoiceCredits,
+  faceSwapWithVoiceDurationError,
   insufficientCreditsPayload,
 } from "../../../lib/credits";
+import { isVoiceChangerVoiceId } from "../../../lib/voice-changer-voices";
 
 /*
   Face Swap — troca o rosto de um vídeo via WaveSpeedAI.
+  Voice Changer é opcional (WaveSpeed elevenlabs/voice-changer). Sem ele, o fluxo não muda.
 
   POST /api/face-swap
   Authorization: Bearer <supabase_jwt>
-  Body: { source_video_path, face_image_path, duration_seconds }
+  Body: {
+    source_video_path,
+    face_image_path,
+    duration_seconds,
+    voice_swap_enabled?,   // true liga o voice changer
+    target_voice_id?       // nome da voz, um dos 41 presets
+  }
 
   Fluxo:
   1. Valida auth
   2. Garante que os dois paths ficam na pasta do próprio usuário
-  3. Aceita 3s..600s. O upload (upload-url) limita o arquivo a 100 MB.
-  4. Checa assinatura e debita 1 crédito por segundo (arredondado para cima) antes da WaveSpeed
+  3. Sem voice: 3s..600s, 1 crédito/s. Com voice: 3s..300s e target_voice_id válido.
+  4. Checa assinatura e debita os créditos antes da WaveSpeed
   5. Gera URLs de leitura de 1h e chama WaveSpeed video-face-swap uma vez
-  6. Se a WaveSpeed não criar o job, devolve os créditos. Senão grava videos.credits_charged
+  6. Se a WaveSpeed não criar o job, devolve os créditos. Com voice, o insert também devolve.
+     Senão grava videos.credits_charged. Com voice, pipeline_stage começa em face_swapping.
 
   Env vars: WAVESPEED_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 */
@@ -120,11 +132,16 @@ export async function POST(req: NextRequest) {
   let chargedUserId: string | null = null;
   let chargedAmount = 0;
   let jobCreated = false;
+  let voiceSwapEnabled = false;
+  let targetVoiceId = "";
 
   // No video row exists until WaveSpeed returns a job id. Refund the profile charge
   // directly; video-status claims credits_refunded before any later refund.
-  const releaseUnstartedCharge = async () => {
-    if (!chargedUserId || chargedAmount <= 0 || jobCreated) return;
+  // Voice swap also refunds when the insert fails after the job exists, because the
+  // row that would track that refund was not saved.
+  const releaseCharge = async (evenIfJobCreated = false) => {
+    if (!chargedUserId || chargedAmount <= 0) return;
+    if (jobCreated && !evenIfJobCreated) return;
     const userId = chargedUserId;
     const amount = chargedAmount;
     chargedAmount = 0;
@@ -184,10 +201,23 @@ export async function POST(req: NextRequest) {
       return jsonResponse({ error: "Invalid file path" }, 403);
     }
 
-    // 3. WaveSpeed aceita de 3 segundos a 10 minutos.
-    const durationError = faceSwapDurationError(durationSeconds);
-    if (durationError) {
-      return jsonResponse({ error: durationError }, 400);
+    // 3. Sem voice: 3s..600s. Com voice: 3s..300s e uma das 41 vozes.
+    const voiceSwapFlag = body?.voice_swap_enabled;
+    if (voiceSwapFlag !== undefined && voiceSwapFlag !== null && typeof voiceSwapFlag !== "boolean") {
+      return jsonResponse({ error: "voice_swap_enabled must be a boolean" }, 400);
+    }
+    voiceSwapEnabled = voiceSwapFlag === true;
+
+    if (voiceSwapEnabled) {
+      const durationError = faceSwapWithVoiceDurationError(durationSeconds);
+      if (durationError) return jsonResponse({ error: durationError }, 400);
+      targetVoiceId = typeof body?.target_voice_id === "string" ? body.target_voice_id.trim() : "";
+      if (!isVoiceChangerVoiceId(targetVoiceId)) {
+        return jsonResponse({ error: "target_voice_id is not a supported voice" }, 400);
+      }
+    } else {
+      const durationError = faceSwapDurationError(durationSeconds);
+      if (durationError) return jsonResponse({ error: durationError }, 400);
     }
 
     // 4. Checar assinatura. O débito acontece depois, na RPC atômica.
@@ -222,7 +252,12 @@ export async function POST(req: NextRequest) {
       return jsonResponse({ error: "Could not read uploaded files" }, 500);
     }
 
-    const creditsRequired = faceSwapCredits(durationSeconds);
+    const creditsRequired = voiceSwapEnabled
+      ? faceSwapWithVoiceCredits(durationSeconds)
+      : faceSwapCredits(durationSeconds);
+    const estimatedCostUsd = voiceSwapEnabled
+      ? faceSwapWithVoiceCostUsd(durationSeconds)
+      : creditsToUsd(creditsRequired);
     const deducted = await deductCredits(supabaseFetch, userId, creditsRequired);
     if (!deducted) return jsonResponse({ error: "Server error" }, 500);
     if (!deducted.success) {
@@ -252,7 +287,7 @@ export async function POST(req: NextRequest) {
       const wavespeedError =
         wavespeedData?.message || wavespeedData?.error || wavespeedData?.data?.error || wavespeedRes.status;
       console.error("WaveSpeed face swap failed:", wavespeedError);
-      await releaseUnstartedCharge();
+      await releaseCharge();
       return jsonResponse({ error: "Video generation failed. Please try again." }, 502);
     }
 
@@ -268,15 +303,15 @@ export async function POST(req: NextRequest) {
         script: "",
         type: "face_swap",
         provider: "wavespeed",
-        pipeline_stage: "face_swap",
+        pipeline_stage: voiceSwapEnabled ? "face_swapping" : "face_swap",
         status: "processing",
         provider_job_id: providerJobId,
         source_video_path: sourceVideoPath,
         face_image_path: faceImagePath,
         duration_seconds: Math.ceil(durationSeconds),
-        // 1 credit per rounded-up second, and 1 credit = US$ 0.01.
+        ...(voiceSwapEnabled ? { voice_swap_enabled: true, target_voice_id: targetVoiceId } : {}),
         credits_charged: creditsRequired,
-        estimated_cost_usd: creditsToUsd(creditsRequired),
+        estimated_cost_usd: estimatedCostUsd,
       }),
     });
 
@@ -284,10 +319,27 @@ export async function POST(req: NextRequest) {
     const videoId = insertedVideos?.[0]?.id;
 
     if (!insertRes.ok || !videoId) {
-      console.error(
-        `WaveSpeed job ${providerJobId} was created but the video row was not saved. Credits remain charged.`,
-        insertRes.status,
-      );
+      if (voiceSwapEnabled) {
+        console.error(
+          `WaveSpeed job ${providerJobId} was created but the video row was not saved. Refunding credits.`,
+          insertRes.status,
+        );
+        if (typeof videoId === "string" && videoId) {
+          chargedAmount = 0;
+          await failVideoAndRefundCredits(supabaseFetch, videoId, {
+            status: "failed",
+            pipeline_stage: "failed",
+            error_message: "Failed to save video",
+          });
+        } else {
+          await releaseCharge(true);
+        }
+      } else {
+        console.error(
+          `WaveSpeed job ${providerJobId} was created but the video row was not saved. Credits remain charged.`,
+          insertRes.status,
+        );
+      }
       return jsonResponse({ error: "Failed to save video" }, 500);
     }
 
@@ -300,7 +352,7 @@ export async function POST(req: NextRequest) {
     });
   } catch (error) {
     console.error("face-swap error:", error);
-    await releaseUnstartedCharge();
+    await releaseCharge(voiceSwapEnabled);
     return jsonResponse({ error: "Server error" }, 500);
   }
 }
