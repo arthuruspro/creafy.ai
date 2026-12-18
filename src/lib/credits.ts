@@ -3,6 +3,7 @@
   Pro is US$ 29/month = 1,000 credits, reset every billing period (they do not accumulate).
 
   Face Swap (WaveSpeedAI video-face-swap) is 1 credit per second.
+  Body Swap (WaveSpeedAI pruna-ai/p-video-2-pro/replace, 1080p) is 12 credits per second (US$ 0.12/s).
   Talking Photo (HeyGen Avatar 6 Turbo 1080p) is 5 credits per second (US$ 0.05/s).
   Talking Photo seconds are estimated at ~15 characters of script per second.
 */
@@ -11,12 +12,16 @@ export const PRO_CREDITS_LIMIT = 1000;
 export const CREDIT_USD = 0.01;
 
 export const FACE_SWAP_CREDITS_PER_SECOND = 1;
+export const BODY_SWAP_CREDITS_PER_SECOND = 12;
 export const TALKING_PHOTO_CREDITS_PER_SECOND = 5;
 export const TALKING_PHOTO_CHARS_PER_SECOND = 15;
 export const TALKING_PHOTO_USD_PER_SECOND = TALKING_PHOTO_CREDITS_PER_SECOND * CREDIT_USD;
+export const BODY_SWAP_USD_PER_SECOND = BODY_SWAP_CREDITS_PER_SECOND * CREDIT_USD;
 
 export const MIN_FACE_SWAP_SECONDS = 3;
 export const MAX_FACE_SWAP_SECONDS = 600;
+export const MIN_BODY_SWAP_SECONDS = 1;
+export const MAX_BODY_SWAP_SECONDS = 120;
 export const MAX_TALKING_PHOTO_CHARS = 5000;
 
 export type CreditBalance = {
@@ -38,6 +43,21 @@ export function faceSwapDurationError(durationSeconds: unknown): string | null {
 
 export function faceSwapCredits(durationSeconds: number): number {
   return Math.ceil(durationSeconds) * FACE_SWAP_CREDITS_PER_SECOND;
+}
+
+export function bodySwapDurationError(durationSeconds: unknown): string | null {
+  if (typeof durationSeconds !== "number" || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return "duration_seconds is required";
+  }
+  if (durationSeconds < MIN_BODY_SWAP_SECONDS || durationSeconds > MAX_BODY_SWAP_SECONDS) {
+    return "Videos must be between 1 second and 2 minutes";
+  }
+  return null;
+}
+
+// Official 1080p price is US$ 0.12/s. Duration is rounded up to a whole second, 1s minimum.
+export function bodySwapCredits(durationSeconds: number): number {
+  return Math.max(1, Math.ceil(durationSeconds)) * BODY_SWAP_CREDITS_PER_SECOND;
 }
 
 export function talkingPhotoSecondsFromScript(script: string): number {

@@ -5,6 +5,10 @@ import {
   MAX_TALKING_PHOTO_CHARS,
   PRO_CREDITS_LIMIT,
   creditsToUsd,
+  BODY_SWAP_CREDITS_PER_SECOND,
+  BODY_SWAP_USD_PER_SECOND,
+  bodySwapCredits,
+  bodySwapDurationError,
   faceSwapCredits,
   faceSwapDurationError,
   insufficientCreditsPayload,
@@ -31,6 +35,27 @@ test("face swap bills 1 credit per rounded-up second inside 3s..600s", () => {
   assert.equal(faceSwapCredits(3.1), 4);
   assert.equal(faceSwapCredits(600), 600);
   assert.equal(creditsToUsd(faceSwapCredits(10.2)), 0.11);
+});
+
+test("body swap bills 12 credits per rounded-up second inside 1s..120s", () => {
+  assert.equal(BODY_SWAP_CREDITS_PER_SECOND, 12);
+  assert.equal(BODY_SWAP_USD_PER_SECOND, 0.12);
+  assert.equal(bodySwapDurationError(undefined), "duration_seconds is required");
+  assert.equal(bodySwapDurationError("10"), "duration_seconds is required");
+  assert.equal(bodySwapDurationError(0), "duration_seconds is required");
+  assert.equal(bodySwapDurationError(-1), "duration_seconds is required");
+  assert.equal(bodySwapDurationError(Number.NaN), "duration_seconds is required");
+  assert.equal(bodySwapDurationError(0.4), "Videos must be between 1 second and 2 minutes");
+  assert.equal(bodySwapDurationError(120.01), "Videos must be between 1 second and 2 minutes");
+  assert.equal(bodySwapDurationError(1), null);
+  assert.equal(bodySwapDurationError(120), null);
+  assert.equal(bodySwapCredits(0.2), 12);
+  assert.equal(bodySwapCredits(1), 12);
+  assert.equal(bodySwapCredits(1.01), 24);
+  assert.equal(bodySwapCredits(10), 120);
+  assert.equal(bodySwapCredits(120), 1440);
+  assert.equal(creditsToUsd(bodySwapCredits(10.2)), 1.32);
+  assert.equal(creditsToUsd(bodySwapCredits(1)), 0.12);
 });
 
 test("talking photo bills 5 credits per second from script length or audio duration", () => {
