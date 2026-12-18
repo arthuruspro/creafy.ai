@@ -1,13 +1,6 @@
+import { planIdForCheckout } from "../plans";
 import { redactSecrets } from "./redact";
 import { GrowError, readSupabaseError, supabaseEnv, supabaseFetch, supabaseSelectAll } from "./supabase";
-
-const PRICE_TO_PLAN: Record<string, string> = {
-  price_1UmhYSINXbaHuzvbjIcwyQe2: "pro",
-  price_1TEBvOINXbaHuzvbZNH6DUCB: "pro",
-  price_1TB5IiINXbaHuzvb5n2ABPv6: "pro",
-  price_1Umfx1INXbaHuzvboPEQOvF5: "pro",
-};
-const PLAN_IDS = new Set(["growth", "pro", "scale"]);
 const BACKFILL_DAYS = 90;
 
 type Profile = {
@@ -218,13 +211,13 @@ function attribution(metadata: Record<string, string> | null | undefined, profil
 }
 
 function planIdFor(session: CheckoutSession): string | null {
-  const explicit = clean(session.metadata?.plan_id);
-  if (explicit && PLAN_IDS.has(explicit)) return explicit;
   const price = session.line_items?.data?.[0]?.price;
   const priceId = typeof price === "string" ? price : price?.id;
-  if (priceId && PRICE_TO_PLAN[priceId]) return PRICE_TO_PLAN[priceId];
-  if (session.mode === "subscription") return "pro";
-  return null;
+  return planIdForCheckout({
+    metadataPlanId: session.metadata?.plan_id,
+    priceId,
+    mode: session.mode,
+  });
 }
 
 async function writePayment(row: PaymentWrite, existing: ExistingPayment | undefined): Promise<"inserted" | "updated"> {

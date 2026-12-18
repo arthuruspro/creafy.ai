@@ -1,29 +1,38 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHmac, createHash } from "crypto";
-import { PRO_CREDITS_LIMIT } from "../../../lib/credits";
 import { sendMetaCapiEvent } from "../../../lib/meta-capi";
 import {
   PAYMENT_ATTRIBUTION_KEYS,
   pickMetadata,
   PROFILE_ATTRIBUTION_KEYS,
 } from "../../../lib/attribution";
+import {
+  type BillingPlan,
+  isPlanChangePurchase,
+  invoicePriceIds,
+  planForPriceId,
+  purchaseValue,
+  subscriptionPriceId,
+  usageAfterPlanChange,
+} from "../../../lib/plans";
 
 /*
   Stripe Webhook
 
   checkout.session.completed:
   1. Cria conta no Supabase (ou encontra existente) via Admin API
-  2. Marca o profile como Pro (1.000 creditos/mes, sem acumular, subscription ativa) e grava a atribuicao.
+  2. Marca o profile com o plano comprado (creditos do preco, sem acumular) e grava a atribuicao.
      videos_limit legado continua sendo gravado para compatibilidade.
-  3. Grava a linha em public.payments (is_renewal false)
+  3. Grava a linha em public.payments (is_renewal false) com o plan_id real
   4. Gera magic link de auto-login e envia por email
-  5. Envia Purchase event pro Meta CAPI (somente neste evento)
+  5. Envia Purchase event pro Meta CAPI (somente neste evento, com o valor cobrado)
 
-  Tambem trata o ciclo da assinatura, sem CAPI:
-  - customer.subscription.updated
+  Tambem trata o ciclo da assinatura:
+  - customer.subscription.updated (sincroniza plano, intervalo e limites; nao zera creditos)
   - customer.subscription.deleted
   - invoice.payment_failed
-  - invoice.paid (renovacao em public.payments; nunca dispara Purchase)
+  - invoice.paid subscription_cycle: renova credits e nao dispara Purchase
+  - invoice.paid subscription_update com valor pago: Purchase no mesmo CAPI, sem zerar creditos
   - charge.refunded (atualiza refunded_cents e status)
 
   Env vars necessarias:
@@ -80,6 +89,11 @@ export async function POST(req: NextRequest) {
         `Purchase: email=${email}, value=${value} ${currency}, attr=${Object.keys(attribution).join(",") || "none"}, fbc=${!!fbc}, fbp=${!!fbp}, ip=${!!clientIp}, ua=${!!userAgent}`
       );
 
+      const purchased = await planForCheckoutSession(session);
+      if (!purchased) {
+        console.error(`Unrecognized checkout price for session ${session.id || ""}; not assigning Pro`);
+      }
+
       // 1. Criar conta no Supabase + gerar magic link + gravar atribuicao no profile
       let userId: string | null = null;
       if (email) {
@@ -87,12 +101,13 @@ export async function POST(req: NextRequest) {
           email,
           stripeCustomerId,
           stripeSubscriptionId,
-          attribution
+          attribution,
+          purchased
         );
       }
 
       // 2. Gravar o pagamento inicial. Purchase abaixo continua com event_id = session.id.
-      await recordCheckoutPayment(session, userId, attribution);
+      await recordCheckoutPayment(session, userId, attribution, purchased);
 
       // 3. Enviar Purchase pro Meta CAPI (com fbc/fbp pra atribuição correta)
       // event_id is the Checkout Session id (stable across webhook retries).
@@ -113,7 +128,7 @@ export async function POST(req: NextRequest) {
     } else if (event.type === "invoice.payment_failed") {
       await handleInvoicePaymentFailed(event.data.object);
     } else if (event.type === "invoice.paid") {
-      // Renewal bookkeeping only. Never send Meta CAPI Purchase on invoice.paid.
+      // subscription_cycle does not send Purchase. A paid plan change does.
       await handleInvoicePaid(event.data.object);
     } else if (event.type === "charge.refunded") {
       await handleChargeRefunded(event.data.object);
@@ -133,7 +148,8 @@ async function createAccountAndSendMagicLink(
   email: string,
   stripeCustomerId: string,
   stripeSubscriptionId: string,
-  utmData: Record<string, string> = {}
+  utmData: Record<string, string> = {},
+  plan: BillingPlan | null = null
 ): Promise<string | null> {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
     console.error("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
@@ -190,9 +206,9 @@ async function createAccountAndSendMagicLink(
       console.log(`User created: ${email} (${userId})`);
     }
 
-    // Atualiza profile com plano Pro, Stripe IDs + attribution (first touch only)
+    // Atualiza profile com o plano comprado, Stripe IDs + attribution (first touch only)
     if (userId) {
-      await updateProfileStripeIds(userId, stripeCustomerId, stripeSubscriptionId, utmData);
+      await updateProfileStripeIds(userId, stripeCustomerId, stripeSubscriptionId, utmData, plan);
     }
 
     // Gera magic link e envia por email via Supabase
@@ -228,25 +244,37 @@ async function createAccountAndSendMagicLink(
 // ──────────────────────────────────────────────
 // Atualiza profile com Stripe IDs + UTM
 // ──────────────────────────────────────────────
+function profilePlanFields(plan: BillingPlan | null): Record<string, unknown> {
+  if (!plan) return {};
+  const now = new Date().toISOString();
+  return {
+    plan: plan.id,
+    videos_limit: plan.videosPerMonth,
+    videos_used: 0,
+    credits_used: 0,
+    credits_limit: plan.creditsPerMonth,
+    billing_interval: plan.interval,
+    credits_period_start: now,
+    billing_cycle_start: now,
+    plan_started_at: now,
+  };
+}
+
 async function updateProfileStripeIds(
   userId: string,
   stripeCustomerId: string,
   stripeSubscriptionId: string,
-  utmData: Record<string, string> = {}
+  utmData: Record<string, string> = {},
+  plan: BillingPlan | null = null
 ) {
   try {
     const updateData: any = {
-      plan: "pro",
-      videos_limit: 20,
-      credits_used: 0,
-      credits_limit: PRO_CREDITS_LIMIT,
+      ...profilePlanFields(plan),
       subscription_status: "active",
       cancel_at_period_end: false,
     };
     if (stripeCustomerId) updateData.stripe_customer_id = stripeCustomerId;
     if (stripeSubscriptionId) updateData.stripe_subscription_id = stripeSubscriptionId;
-    updateData.billing_cycle_start = new Date().toISOString();
-    updateData.plan_started_at = new Date().toISOString();
 
     // First touch: fill attribution columns that are still empty.
     // fbp/fbc are included and only written when the profile does not have them yet.
@@ -256,54 +284,23 @@ async function updateProfileStripeIds(
       if (incoming[key] && !existing[key]) updateData[key] = incoming[key];
     }
 
-    const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/profiles?id=eq.${userId}`,
-      {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
-          apikey: SUPABASE_SERVICE_KEY,
-          Prefer: "return=minimal",
-        },
-        body: JSON.stringify(updateData),
-      }
-    );
-
-    if (res.ok) {
+    const err = await writeProfile(userId, updateData);
+    if (!err) {
       console.log(`Profile updated with Stripe IDs for user ${userId}`);
-    } else {
-      const err = await res.text();
+    } else if (PROFILE_ATTRIBUTION_KEYS.some((key) => err.includes(key))) {
       // If an attribution column is rejected, still activate the subscription.
-      const failedOnAttribution = PROFILE_ATTRIBUTION_KEYS.some((key) => err.includes(key));
-      if (failedOnAttribution) {
-        console.log("Attribution columns rejected, updating profile without them...");
-        const basicData: any = {
-          plan: "pro",
-          videos_limit: 20,
-          credits_used: 0,
-          credits_limit: PRO_CREDITS_LIMIT,
-          subscription_status: "active",
-          cancel_at_period_end: false,
-        };
-        if (stripeCustomerId) basicData.stripe_customer_id = stripeCustomerId;
-        if (stripeSubscriptionId) basicData.stripe_subscription_id = stripeSubscriptionId;
-        basicData.billing_cycle_start = new Date().toISOString();
-        basicData.plan_started_at = new Date().toISOString();
-
-        await fetch(`${SUPABASE_URL}/rest/v1/profiles?id=eq.${userId}`, {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
-            apikey: SUPABASE_SERVICE_KEY,
-            Prefer: "return=minimal",
-          },
-          body: JSON.stringify(basicData),
-        });
-      } else {
-        console.error(`Failed to update profile:`, err);
-      }
+      console.log("Attribution columns rejected, updating profile without them...");
+      const basicData: any = {
+        ...profilePlanFields(plan),
+        subscription_status: "active",
+        cancel_at_period_end: false,
+      };
+      if (stripeCustomerId) basicData.stripe_customer_id = stripeCustomerId;
+      if (stripeSubscriptionId) basicData.stripe_subscription_id = stripeSubscriptionId;
+      const retryErr = await writeProfile(userId, basicData);
+      if (retryErr) console.error(`Failed to update profile:`, retryErr);
+    } else {
+      console.error(`Failed to update profile:`, err);
     }
   } catch (error) {
     console.error("updateProfileStripeIds error:", error);
@@ -350,42 +347,76 @@ function invoiceLinePeriodEndIso(invoice: any): string | null {
   return null;
 }
 
-async function findProfileId(subscriptionId: string, customerId: string): Promise<string | null> {
+type BillingProfile = {
+  id: string;
+  credits_used: number;
+  credits_limit: number;
+  videos_used: number;
+  videos_limit: number;
+  credits_period_start: string | null;
+};
+
+function asCount(value: unknown): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+}
+
+async function loadBillingProfile(subscriptionId: string, customerId: string): Promise<BillingProfile | null> {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
     console.error("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
     return null;
   }
 
   const lookup = async (column: string, value: string) => {
-    const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/profiles?${column}=eq.${encodeURIComponent(value)}&select=id&limit=1`,
-      {
-        headers: {
-          Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
-          apikey: SUPABASE_SERVICE_KEY,
-        },
-      }
+    const select = "id,credits_used,credits_limit,videos_used,videos_limit,credits_period_start";
+    const basic = "id,credits_used,credits_limit,videos_used,videos_limit";
+    const headers = {
+      Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
+      apikey: SUPABASE_SERVICE_KEY,
+    };
+    let res = await fetch(
+      `${SUPABASE_URL}/rest/v1/profiles?${column}=eq.${encodeURIComponent(value)}&select=${select}&limit=1`,
+      { headers }
     );
     if (!res.ok) {
-      console.error(`Profile lookup failed (${column}):`, await res.text());
-      return null;
+      const err = await res.text();
+      if (!err.includes("credits_period_start")) {
+        console.error(`Profile lookup failed (${column}):`, err);
+        return null;
+      }
+      console.error("profiles.credits_period_start is missing. Apply the subscription plans migration.");
+      res = await fetch(
+        `${SUPABASE_URL}/rest/v1/profiles?${column}=eq.${encodeURIComponent(value)}&select=${basic}&limit=1`,
+        { headers }
+      );
+      if (!res.ok) {
+        console.error(`Profile lookup failed (${column}):`, await res.text());
+        return null;
+      }
     }
     const rows = await res.json();
-    return rows?.[0]?.id || null;
+    const row = rows?.[0];
+    if (!row?.id) return null;
+    return {
+      id: row.id,
+      credits_used: asCount(row.credits_used),
+      credits_limit: asCount(row.credits_limit),
+      videos_used: asCount(row.videos_used),
+      videos_limit: asCount(row.videos_limit),
+      credits_period_start: typeof row.credits_period_start === "string" ? row.credits_period_start : null,
+    };
   };
 
   if (subscriptionId) {
-    const id = await lookup("stripe_subscription_id", subscriptionId);
-    if (id) return id;
+    const profile = await lookup("stripe_subscription_id", subscriptionId);
+    if (profile) return profile;
   }
-  if (customerId) {
-    return lookup("stripe_customer_id", customerId);
-  }
+  if (customerId) return lookup("stripe_customer_id", customerId);
   return null;
 }
 
-async function patchProfile(userId: string, data: Record<string, any>) {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/profiles?id=eq.${userId}`, {
+async function writeProfile(userId: string, data: Record<string, any>): Promise<string> {
+  const send = (body: Record<string, any>) => fetch(`${SUPABASE_URL}/rest/v1/profiles?id=eq.${userId}`, {
     method: "PATCH",
     headers: {
       "Content-Type": "application/json",
@@ -393,19 +424,63 @@ async function patchProfile(userId: string, data: Record<string, any>) {
       apikey: SUPABASE_SERVICE_KEY,
       Prefer: "return=minimal",
     },
-    body: JSON.stringify(data),
+    body: JSON.stringify(body),
   });
-  if (!res.ok) {
-    console.error(`Failed to update profile ${userId}:`, await res.text());
+  let res = await send(data);
+  if (res.ok) return "";
+  let err = await res.text();
+  if (err.includes("billing_interval") || err.includes("credits_period_start")) {
+    console.error("Profile is missing billing columns. Apply the subscription plans migration.");
+    const basic = { ...data };
+    delete basic.billing_interval;
+    delete basic.credits_period_start;
+    res = await send(basic);
+    if (res.ok) return "";
+    err = await res.text();
   }
+  return err;
+}
+
+async function patchProfile(userId: string, data: Record<string, any>) {
+  const err = await writeProfile(userId, data);
+  if (err) console.error(`Failed to update profile ${userId}:`, err);
+}
+
+async function planForCheckoutSession(session: any): Promise<BillingPlan | null> {
+  const embedded = session?.subscription && typeof session.subscription === "object"
+    ? planForPriceId(subscriptionPriceId(session.subscription))
+    : null;
+  if (embedded) return embedded;
+  const subscriptionId = asStripeId(session?.subscription);
+  if (subscriptionId) {
+    const subscription = await stripeGet(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`);
+    const fromSubscription = planForPriceId(subscriptionPriceId(subscription));
+    if (fromSubscription) return fromSubscription;
+  }
+  const metadataPrice = typeof session?.metadata?.price_id === "string" ? session.metadata.price_id : "";
+  return planForPriceId(metadataPrice);
+}
+
+async function planForInvoice(invoice: any): Promise<BillingPlan | null> {
+  const subscriptionId = invoiceSubscriptionId(invoice);
+  if (subscriptionId) {
+    const subscription = await stripeGet(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`);
+    const fromSubscription = planForPriceId(subscriptionPriceId(subscription));
+    if (fromSubscription) return fromSubscription;
+  }
+  for (const priceId of invoicePriceIds(invoice)) {
+    const plan = planForPriceId(priceId);
+    if (plan) return plan;
+  }
+  return null;
 }
 
 async function handleSubscriptionUpdated(subscription: any) {
   try {
     const subscriptionId = asStripeId(subscription?.id);
     const customerId = asStripeId(subscription?.customer);
-    const userId = await findProfileId(subscriptionId, customerId);
-    if (!userId) {
+    const profile = await loadBillingProfile(subscriptionId, customerId);
+    if (!profile) {
       console.error(`No profile for subscription update: sub=${subscriptionId} cus=${customerId}`);
       return;
     }
@@ -417,8 +492,25 @@ async function handleSubscriptionUpdated(subscription: any) {
     const periodEnd = subscriptionPeriodEndIso(subscription);
     if (periodEnd) update.current_period_end = periodEnd;
 
-    await patchProfile(userId, update);
-    console.log(`Subscription updated for ${userId}: status=${subscription.status}`);
+    const priceId = subscriptionPriceId(subscription);
+    const plan = planForPriceId(priceId);
+    const closed = subscription.status === "canceled" || subscription.status === "incomplete_expired";
+    if (plan && !closed) {
+      update.plan = plan.id;
+      update.billing_interval = plan.interval;
+      update.credits_limit = plan.creditsPerMonth;
+      update.videos_limit = plan.videosPerMonth;
+      update.credits_used = usageAfterPlanChange(profile.credits_used, profile.credits_limit, plan.creditsPerMonth);
+      update.videos_used = usageAfterPlanChange(profile.videos_used, profile.videos_limit, plan.videosPerMonth);
+      if (plan.interval === "year" && !profile.credits_period_start) {
+        update.credits_period_start = new Date().toISOString();
+      }
+    } else if (priceId && !plan) {
+      console.error(`Unrecognized subscription price ${priceId}; not assigning Pro`);
+    }
+
+    await patchProfile(profile.id, update);
+    console.log(`Subscription updated for ${profile.id}: status=${subscription.status}`);
   } catch (error) {
     console.error("handleSubscriptionUpdated error:", error);
   }
@@ -428,19 +520,19 @@ async function handleSubscriptionDeleted(subscription: any) {
   try {
     const subscriptionId = asStripeId(subscription?.id);
     const customerId = asStripeId(subscription?.customer);
-    const userId = await findProfileId(subscriptionId, customerId);
-    if (!userId) {
+    const profile = await loadBillingProfile(subscriptionId, customerId);
+    if (!profile) {
       console.error(`No profile for subscription delete: sub=${subscriptionId} cus=${customerId}`);
       return;
     }
 
-    await patchProfile(userId, {
+    await patchProfile(profile.id, {
       subscription_status: "canceled",
       cancel_at_period_end: false,
       videos_limit: 0,
       credits_limit: 0,
     });
-    console.log(`Subscription canceled for ${userId}`);
+    console.log(`Subscription canceled for ${profile.id}`);
   } catch (error) {
     console.error("handleSubscriptionDeleted error:", error);
   }
@@ -450,52 +542,120 @@ async function handleInvoicePaymentFailed(invoice: any) {
   try {
     const subscriptionId = invoiceSubscriptionId(invoice);
     const customerId = asStripeId(invoice?.customer);
-    const userId = await findProfileId(subscriptionId, customerId);
-    if (!userId) {
+    const profile = await loadBillingProfile(subscriptionId, customerId);
+    if (!profile) {
       console.error(`No profile for payment failure: sub=${subscriptionId} cus=${customerId}`);
       return;
     }
 
-    await patchProfile(userId, { subscription_status: "past_due" });
-    console.log(`Subscription past_due for ${userId}`);
+    await patchProfile(profile.id, { subscription_status: "past_due" });
+    console.log(`Subscription past_due for ${profile.id}`);
   } catch (error) {
     console.error("handleInvoicePaymentFailed error:", error);
   }
 }
 
 async function handleInvoicePaid(invoice: any) {
-  // Purchase is sent only from checkout.session.completed.
+  const plan = await planForInvoice(invoice);
+  // Renewals are not purchases. A prorated plan change that collects money is.
   if (invoice?.billing_reason === "subscription_cycle") {
-    await resetRenewalQuota(invoice);
+    await resetRenewalQuota(invoice, plan);
+  } else if (isPlanChangePurchase(invoice?.billing_reason, invoice?.amount_paid)) {
+    await sendPlanChangePurchase(invoice);
   }
-  await recordRenewalPayment(invoice);
+  await recordRenewalPayment(invoice, plan);
 }
 
-async function resetRenewalQuota(invoice: any) {
+async function resetRenewalQuota(invoice: any, plan: BillingPlan | null) {
   try {
     const subscriptionId = invoiceSubscriptionId(invoice);
     const customerId = asStripeId(invoice?.customer);
-    const userId = await findProfileId(subscriptionId, customerId);
-    if (!userId) {
+    const profile = await loadBillingProfile(subscriptionId, customerId);
+    if (!profile) {
       console.error(`No profile for renewal: sub=${subscriptionId} cus=${customerId}`);
       return;
     }
+    if (!plan) {
+      console.error(`Unrecognized renewal price for ${profile.id}; not resetting credits to Pro`);
+      return;
+    }
 
+    const now = new Date().toISOString();
     const update: any = {
+      plan: plan.id,
+      billing_interval: plan.interval,
       videos_used: 0,
+      videos_limit: plan.videosPerMonth,
       credits_used: 0,
-      credits_limit: PRO_CREDITS_LIMIT,
-      billing_cycle_start: new Date().toISOString(),
+      credits_limit: plan.creditsPerMonth,
+      credits_period_start: now,
+      billing_cycle_start: now,
       subscription_status: "active",
     };
     const periodEnd = invoiceLinePeriodEndIso(invoice);
     if (periodEnd) update.current_period_end = periodEnd;
 
-    await patchProfile(userId, update);
-    console.log(`Billing cycle reset for ${userId}`);
+    await patchProfile(profile.id, update);
+    console.log(`Billing cycle reset for ${profile.id}: plan=${plan.id} interval=${plan.interval}`);
   } catch (error) {
     console.error("resetRenewalQuota error:", error);
   }
+}
+
+async function profileBrowserIds(customerId: string): Promise<{ fbp: string; fbc: string }> {
+  try {
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/profiles?stripe_customer_id=eq.${encodeURIComponent(customerId)}&select=fbp,fbc&limit=1`,
+      {
+        headers: {
+          Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
+          apikey: SUPABASE_SERVICE_KEY,
+        },
+      }
+    );
+    if (!res.ok) return { fbp: "", fbc: "" };
+    const rows = await res.json();
+    return {
+      fbp: sanitizeStoredValue(rows?.[0]?.fbp),
+      fbc: sanitizeStoredValue(rows?.[0]?.fbc),
+    };
+  } catch (error) {
+    console.error("profileBrowserIds error:", error);
+    return { fbp: "", fbc: "" };
+  }
+}
+
+async function sendPlanChangePurchase(invoice: any) {
+  const amountPaid = integerCents(invoice?.amount_paid);
+  if (!isPlanChangePurchase(invoice?.billing_reason, amountPaid)) return;
+  const invoiceId = asStripeId(invoice?.id);
+  if (!invoiceId) return;
+
+  const customerId = asStripeId(invoice?.customer);
+  const subscriptionId = invoiceSubscriptionId(invoice);
+  let email = sanitizeStoredValue(invoice?.customer_email);
+  if (!email && customerId) {
+    const customer = await stripeGet(`/v1/customers/${encodeURIComponent(customerId)}`);
+    email = sanitizeStoredValue(customer?.email);
+  }
+  let clientIp = "";
+  let userAgent = "";
+  if (subscriptionId) {
+    const subscription = await stripeGet(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`);
+    clientIp = sanitizeStoredValue(subscription?.metadata?.client_ip);
+    userAgent = sanitizeStoredValue(subscription?.metadata?.user_agent);
+  }
+  const browser = customerId ? await profileBrowserIds(customerId) : { fbp: "", fbc: "" };
+  await sendPurchaseEvent({
+    email,
+    value: purchaseValue(amountPaid),
+    currency: currencyCode(invoice?.currency).toUpperCase(),
+    fbc: browser.fbc,
+    fbp: browser.fbp,
+    eventId: invoiceId,
+    clientIp,
+    userAgent,
+  });
 }
 
 async function existingProfileAttribution(userId: string): Promise<Record<string, string>> {
@@ -719,7 +879,8 @@ async function upsertPayment(
 async function recordCheckoutPayment(
   session: any,
   userId: string | null,
-  attribution: Record<string, string>
+  attribution: Record<string, string>,
+  plan: BillingPlan | null
 ) {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
     console.error("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
@@ -735,7 +896,7 @@ async function recordCheckoutPayment(
   const ids = await resolveCheckoutPaymentIds(session);
   await upsertPayment("stripe_session_id", sessionId, {
     user_id: userId,
-    plan_id: "pro",
+    plan_id: plan?.id,
     type: "subscription",
     status: "paid",
     is_renewal: false,
@@ -810,7 +971,7 @@ async function backfillCheckoutPayment(invoice: any) {
   });
 }
 
-async function recordRenewalPayment(invoice: any) {
+async function recordRenewalPayment(invoice: any, plan: BillingPlan | null) {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
     console.error("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
     return;
@@ -839,19 +1000,22 @@ async function recordRenewalPayment(invoice: any) {
 
   const subscriptionId = invoiceSubscriptionId(invoice);
   const customerId = asStripeId(invoice?.customer);
-  const userId = await findProfileId(subscriptionId, customerId);
-  if (!userId) {
+  const profile = await loadBillingProfile(subscriptionId, customerId);
+  if (!profile) {
     console.error(`No profile for renewal payment: sub=${subscriptionId} cus=${customerId}`);
     return;
+  }
+  if (!plan) {
+    console.error(`Unrecognized invoice price for ${invoiceId}; payment plan_id left empty`);
   }
 
   const attribution = await attributionForRenewal(invoice, subscriptionId, customerId);
   await upsertPayment("stripe_invoice_id", invoiceId, {
-    user_id: userId,
-    plan_id: "pro",
+    user_id: profile.id,
+    plan_id: plan?.id,
     type: "subscription",
     status: "paid",
-    is_renewal: true,
+    is_renewal: invoice?.billing_reason === "subscription_cycle",
     amount_cents: integerCents(invoice?.amount_paid ?? invoice?.amount_due),
     currency: currencyCode(invoice?.currency),
     paid_at:
