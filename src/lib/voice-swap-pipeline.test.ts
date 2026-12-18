@@ -62,11 +62,9 @@ function deps(db: ReturnType<typeof createDb>, extra: Partial<VoiceSwapDeps> = {
       calls.push(`submit:${voiceId}:${audioUrl}`);
       return { ok: true, jobId: "job-voice" };
     },
-    download: async (url) => {
-      calls.push(`download:${url}`);
-    },
-    mux: async () => {
-      calls.push("mux");
+    submitLipSync: async (videoUrl, audioUrl) => {
+      calls.push(`lip:${videoUrl}:${audioUrl}`);
+      return { ok: true, jobId: "job-lip" };
     },
     tmpPath: (name) => `/tmp/${name}`,
     cleanup: async () => {
@@ -118,33 +116,69 @@ test("voice swap stages advance once and refund a failed provider job once", asy
   assert.equal(second.body.status, "failed");
   assert.equal(failedDb.refunds(), 1);
 
-  const muxDb = createDb({
+  const voiceDb = createDb({
     pipeline_stage: "voice_swapping",
-    credits_charged: 14,
+    credits_charged: 24,
     credits_refunded: false,
     user_id: "user-1",
     face_swapped_video_url: "https://cdn.example/swapped.mp4",
   });
-  const muxDeps = deps(muxDb, {
+  const voiceDeps = deps(voiceDb, {
     pollJob: async () => ({ ok: true, status: "completed", outputUrl: "https://cdn.example/voice.mp3", errorMessage: "" }),
   });
-  const done = await advanceVoiceSwap(
+  const voiced = await advanceVoiceSwap(
     "vid-1",
     baseVideo({
       pipeline_stage: "voice_swapping",
       provider_job_id: "job-voice",
       face_swapped_video_url: "https://cdn.example/swapped.mp4",
     }),
-    muxDeps,
+    voiceDeps,
+  );
+  assert.deepEqual(voiced.body, { status: "processing", pipeline_stage: "lip_syncing" });
+  assert.equal(voiceDb.row.pipeline_stage, "lip_syncing");
+  assert.equal(voiceDb.row.provider_job_id, "job-lip");
+  assert.deepEqual(voiceDeps.calls.filter((call) => call.startsWith("lip:")), [
+    "lip:https://cdn.example/swapped.mp4:https://cdn.example/voice.mp3",
+  ]);
+
+  const racedVoice = await advanceVoiceSwap(
+    "vid-1",
+    baseVideo({
+      pipeline_stage: "voice_swapping",
+      provider_job_id: "job-voice",
+      face_swapped_video_url: "https://cdn.example/swapped.mp4",
+    }),
+    voiceDeps,
+  );
+  assert.deepEqual(racedVoice.body, { status: "processing", pipeline_stage: "voice_swapping" });
+  assert.equal(voiceDeps.calls.filter((call) => call.startsWith("lip:")).length, 1);
+
+  const lipDb = createDb({
+    pipeline_stage: "lip_syncing",
+    credits_charged: 24,
+    credits_refunded: false,
+    user_id: "user-1",
+    face_swapped_video_url: "https://cdn.example/swapped.mp4",
+  });
+  const lipDeps = deps(lipDb, {
+    pollJob: async () => ({ ok: true, status: "completed", outputUrl: "https://cdn.example/lipsync.mp4", errorMessage: "" }),
+  });
+  const done = await advanceVoiceSwap(
+    "vid-1",
+    baseVideo({
+      pipeline_stage: "lip_syncing",
+      provider_job_id: "job-lip",
+      face_swapped_video_url: "https://cdn.example/swapped.mp4",
+    }),
+    lipDeps,
   );
   assert.equal(done.body.status, "completed");
-  assert.equal(done.body.video_url, "https://cdn.example/user-1/face-voice-vid-1.mp4");
-  assert.equal(muxDb.row.status, "completed");
-  assert.equal(muxDb.row.pipeline_stage, "completed");
-  assert.equal(typeof muxDb.row.completed_at, "string");
-  assert.ok(muxDeps.calls.includes("mux"));
-  assert.ok(muxDeps.calls.includes("download:https://cdn.example/swapped.mp4"));
-  assert.ok(muxDeps.calls.includes("download:https://cdn.example/voice.mp3"));
+  assert.equal(done.body.video_url, "https://cdn.example/lipsync.mp4");
+  assert.equal(lipDb.row.status, "completed");
+  assert.equal(lipDb.row.pipeline_stage, "completed");
+  assert.equal(typeof lipDb.row.completed_at, "string");
+  assert.equal(lipDeps.calls.some((call) => call.startsWith("lip:")), false);
 
   const broken = createDb({ pipeline_stage: "face_swapping", credits_charged: 14, credits_refunded: false, user_id: "user-1" });
   const brokenDeps = deps(broken, {
@@ -159,4 +193,104 @@ test("voice swap stages advance once and refund a failed provider job once", asy
   assert.equal(broken.row.pipeline_stage, "failed");
   assert.equal(broken.refunds(), 1);
   assert.equal(brokenDeps.calls.some((call) => call.startsWith("submit:")), false);
+
+  const silent = createDb({ pipeline_stage: "face_swapping", credits_charged: 24, credits_refunded: false, user_id: "user-1" });
+  const silentDeps = deps(silent, {
+    pollJob: async () => ({ ok: true, status: "succeeded", outputUrl: "https://cdn.example/swapped.mp4", errorMessage: "" }),
+    extractAudio: async () => {
+      throw new Error("Source video has no audio");
+    },
+  });
+  const noAudio = await advanceVoiceSwap("vid-1", baseVideo(), silentDeps);
+  assert.equal(noAudio.body.status, "failed");
+  assert.equal(noAudio.body.error_message, "Source video has no audio");
+  assert.equal(silent.refunds(), 1);
+  assert.equal(silentDeps.calls.some((call) => call.startsWith("submit:")), false);
+  assert.equal(silentDeps.calls.some((call) => call.startsWith("lip:")), false);
+});
+
+test("body swap voice uses the same stages and LatentSync is the final video", async () => {
+  const readyDb = createDb({ pipeline_stage: "body_swapping", credits_charged: 134, credits_refunded: false, user_id: "user-1" });
+  const readyDeps = deps(readyDb, {
+    pollJob: async () => ({ ok: true, status: "completed", outputUrl: "https://cdn.example/swapped.mp4", errorMessage: "" }),
+  });
+  const advanced = await advanceVoiceSwap(
+    "vid-9",
+    baseVideo({ type: "body_swap", pipeline_stage: "body_swapping" }),
+    readyDeps,
+  );
+  assert.equal(advanced.body.pipeline_stage, "voice_swapping");
+  assert.equal(readyDb.row.face_swapped_video_url, "https://cdn.example/swapped.mp4");
+  assert.equal(readyDeps.calls.filter((call) => call !== "cleanup").length, 3);
+
+  const voiceDb = createDb({
+    pipeline_stage: "voice_swapping",
+    credits_charged: 134,
+    credits_refunded: false,
+    user_id: "user-1",
+    face_swapped_video_url: "https://cdn.example/swapped.mp4",
+  });
+  const voiceDeps = deps(voiceDb, {
+    pollJob: async () => ({ ok: true, status: "completed", outputUrl: "https://cdn.example/voice.mp3", errorMessage: "" }),
+  });
+  const voiced = await advanceVoiceSwap(
+    "vid-9",
+    baseVideo({
+      type: "body_swap",
+      pipeline_stage: "voice_swapping",
+      provider_job_id: "job-voice",
+      face_swapped_video_url: "https://cdn.example/swapped.mp4",
+    }),
+    voiceDeps,
+  );
+  assert.equal(voiced.body.pipeline_stage, "lip_syncing");
+  assert.deepEqual(voiceDeps.calls, ["lip:https://cdn.example/swapped.mp4:https://cdn.example/voice.mp3"]);
+
+  const lipDb = createDb({
+    pipeline_stage: "lip_syncing",
+    credits_charged: 134,
+    credits_refunded: false,
+    user_id: "user-1",
+  });
+  const done = await advanceVoiceSwap(
+    "vid-9",
+    baseVideo({ type: "body_swap", pipeline_stage: "lip_syncing", provider_job_id: "job-lip" }),
+    deps(lipDb, {
+      pollJob: async () => ({ ok: true, status: "completed", outputUrl: "https://cdn.example/lipsync.mp4", errorMessage: "" }),
+    }),
+  );
+  assert.equal(done.body.video_url, "https://cdn.example/lipsync.mp4");
+  assert.equal(lipDb.row.status, "completed");
+
+  const failedDb = createDb({ pipeline_stage: "body_swapping", credits_charged: 134, credits_refunded: false, user_id: "user-1" });
+  const failed = await advanceVoiceSwap(
+    "vid-9",
+    baseVideo({ type: "body_swap", pipeline_stage: "body_swapping" }),
+    deps(failedDb, {
+      pollJob: async () => ({ ok: true, status: "failed", outputUrl: "", errorMessage: "" }),
+    }),
+  );
+  assert.equal(failed.body.error_message, "Body swap failed");
+  assert.equal(failedDb.refunds(), 1);
+  const again = await advanceVoiceSwap(
+    "vid-9",
+    baseVideo({ type: "body_swap", pipeline_stage: "body_swapping" }),
+    deps(failedDb, {
+      pollJob: async () => ({ ok: true, status: "failed", outputUrl: "", errorMessage: "" }),
+    }),
+  );
+  assert.equal(again.body.status, "failed");
+  assert.equal(failedDb.refunds(), 1);
+
+  const lipFail = createDb({ pipeline_stage: "lip_syncing", credits_charged: 134, credits_refunded: false, user_id: "user-1" });
+  const lipFailed = await advanceVoiceSwap(
+    "vid-9",
+    baseVideo({ type: "body_swap", pipeline_stage: "lip_syncing", provider_job_id: "job-lip" }),
+    deps(lipFail, {
+      pollJob: async () => ({ ok: true, status: "failed", outputUrl: "", errorMessage: "Lip sync failed" }),
+    }),
+  );
+  assert.equal(lipFailed.body.status, "failed");
+  assert.equal(lipFail.row.credits_refunded, true);
+  assert.equal(lipFail.refunds(), 1);
 });

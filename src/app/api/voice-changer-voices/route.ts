@@ -10,7 +10,7 @@ import { VOICE_CHANGER_VOICES } from "../../../lib/voice-changer-voices";
   { voices: [{ voice_id, name, gender, accent, description, preview_audio }] }
 
   voice_id is the WaveSpeed voice name (for example "Alicia"), sent back as
-  target_voice_id on POST /api/face-swap.
+  target_voice_id on POST /api/face-swap and POST /api/body-swap.
 */
 
 const CORS_HEADERS = {

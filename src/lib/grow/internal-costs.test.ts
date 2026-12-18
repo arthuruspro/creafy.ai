@@ -91,7 +91,7 @@ test("body swap is tracked apart from face swap at US$ 0.12 per second", () => {
   assert.equal(bodySwap?.cost_usd, 0.96);
   assert.equal(
     bodySwap?.label,
-    "Body Swap (Pruna P-Video-2-Pro Replace, 1080p · US$ 0.12/s · 12 créditos/s)",
+    "Body Swap (Pruna P-Video-2-Pro Replace, 1080p · US$ 0.12/s · 12 créditos/s; optional Voice Changer US$ 0.004/s + LatentSync US$ 0.01/s, min 3s, total US$ 0.134/s)",
   );
   assert.equal(result.by_provider.find((row) => row.provider === "wavespeed")?.credits_charged, 10);
   assert.equal(result.by_provider.find((row) => row.provider === "wavespeed")?.cost_usd, 0.1);
@@ -125,10 +125,10 @@ test("body swap is tracked apart from face swap at US$ 0.12 per second", () => {
   );
 });
 
-test("optional voice changer is US$ 0.014/s on top of face swap", () => {
+test("optional voice plus LatentSync is US$ 0.024/s on face swap and US$ 0.134/s on body swap", () => {
   assert.equal(
     providerLabel("wavespeed"),
-    "Face Swap (WaveSpeedAI · US$ 0.01/s · 1 cr/s; optional Voice Changer elevenlabs/voice-changer US$ 0.004/s, total US$ 0.014/s, ceil(duration × 1.4) cr, max 5 min)",
+    "Face Swap (WaveSpeedAI · US$ 0.01/s · 1 cr/s; optional Voice Changer elevenlabs/voice-changer US$ 0.004/s + LatentSync US$ 0.01/s, min 3s, total US$ 0.024/s, max 5 min)",
   );
   assert.deepEqual(
     resolveVideoCost({
@@ -136,11 +136,11 @@ test("optional voice changer is US$ 0.014/s on top of face swap", () => {
       provider: "wavespeed",
       type: "face_swap",
       duration_seconds: 10,
-      estimated_cost_usd: 0.14,
-      credits_charged: 14,
+      estimated_cost_usd: 0.24,
+      credits_charged: 24,
       voice_swap_enabled: true,
     }),
-    { provider: "wavespeed", seconds: 10, costUsd: 0.14 },
+    { provider: "wavespeed", seconds: 10, costUsd: 0.24 },
   );
   assert.deepEqual(
     resolveVideoCost({
@@ -152,7 +152,55 @@ test("optional voice changer is US$ 0.014/s on top of face swap", () => {
       credits_charged: 0,
       voice_swap_enabled: true,
     }),
-    { provider: "wavespeed", seconds: 10, costUsd: 0.14 },
+    { provider: "wavespeed", seconds: 10, costUsd: 0.24 },
+  );
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "wavespeed",
+      type: "face_swap",
+      duration_seconds: 3,
+      estimated_cost_usd: null,
+      credits_charged: 8,
+      voice_swap_enabled: true,
+    }),
+    { provider: "wavespeed", seconds: 3, costUsd: 0.072 },
+  );
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "wavespeed",
+      type: "body_swap",
+      duration_seconds: 10,
+      estimated_cost_usd: null,
+      credits_charged: 134,
+      voice_swap_enabled: true,
+    }),
+    { provider: "body_swap", seconds: 10, costUsd: 1.34 },
+  );
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "wavespeed",
+      type: "body_swap",
+      duration_seconds: 1,
+      estimated_cost_usd: null,
+      credits_charged: 16,
+      voice_swap_enabled: true,
+    }),
+    { provider: "body_swap", seconds: 1, costUsd: 0.154 },
+  );
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "wavespeed",
+      type: "body_swap",
+      duration_seconds: 10,
+      estimated_cost_usd: 1.34,
+      credits_charged: 134,
+      voice_swap_enabled: true,
+    }),
+    { provider: "body_swap", seconds: 10, costUsd: 1.34 },
   );
 });
 

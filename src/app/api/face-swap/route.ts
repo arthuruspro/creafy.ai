@@ -13,7 +13,7 @@ import { isVoiceChangerVoiceId } from "../../../lib/voice-changer-voices";
 
 /*
   Face Swap — troca o rosto de um vídeo via WaveSpeedAI.
-  Voice Changer é opcional (WaveSpeed elevenlabs/voice-changer). Sem ele, o fluxo não muda.
+  Voice Changer + LatentSync são opcionais. Sem eles, o fluxo não muda.
 
   POST /api/face-swap
   Authorization: Bearer <supabase_jwt>
@@ -21,14 +21,15 @@ import { isVoiceChangerVoiceId } from "../../../lib/voice-changer-voices";
     source_video_path,
     face_image_path,
     duration_seconds,
-    voice_swap_enabled?,   // true liga o voice changer
+    voice_swap_enabled?,   // true liga voice changer + lip sync
     target_voice_id?       // nome da voz, um dos 41 presets
   }
 
   Fluxo:
   1. Valida auth
   2. Garante que os dois paths ficam na pasta do próprio usuário
-  3. Sem voice: 3s..600s, 1 crédito/s. Com voice: 3s..300s e target_voice_id válido.
+  3. Sem voice: 3s..600s, 1 crédito/s. Com voice: 3s..300s, target_voice_id válido,
+     créditos = face + ceil(segundos × 0,4) + max(3, segundos).
   4. Checa assinatura e debita os créditos antes da WaveSpeed
   5. Gera URLs de leitura de 1h e chama WaveSpeed video-face-swap uma vez
   6. Se a WaveSpeed não criar o job, devolve os créditos. Com voice, o insert também devolve.
