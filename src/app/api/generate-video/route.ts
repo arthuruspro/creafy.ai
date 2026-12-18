@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 
   Fluxo:
   1. Valida auth (Bearer token → Supabase /auth/v1/user)
-  2. Valida inputs (script ≤ 2000 chars, avatar_name, voice_name)
+  2. Valida inputs (Talking Photo: script ≤ 450 chars and ≤ 85 words, ~30s; avatar, voice)
   3. Checa quota (videos_used < videos_limit)
   4. Busca HeyGen IDs (avatars.provider_avatar_id, voices.provider_voice_id)
   5. Chama HeyGen POST /v3/videos (avatar, 9:16, 720p); retry once if the look requires an engine.
@@ -20,6 +20,18 @@ import { NextRequest, NextResponse } from "next/server";
 const HEYGEN_API_KEY = process.env.HEYGEN_API_KEY || "";
 const SUPABASE_URL = process.env.SUPABASE_URL || "";
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+
+// Talking Photo is HeyGen Avatar 6 Turbo 1080p at $0.05/s. Cap speech at ~30s
+// (~15 chars/sec → 450 characters, ~2.5 words/sec → 85 words), whichever comes first.
+const TALKING_PHOTO_MAX_CHARS = 450;
+const TALKING_PHOTO_MAX_WORDS = 85;
+const TALKING_PHOTO_MAX_SECONDS = 30;
+const TALKING_PHOTO_SCRIPT_TOO_LONG =
+  "Talking Photo is limited to ~30 seconds (max 450 characters). Please shorten your script.";
+const TALKING_PHOTO_TOO_MANY_WORDS =
+  "Talking Photo is limited to ~30 seconds (max 85 words). Please shorten your script.";
+const TALKING_PHOTO_DURATION_TOO_LONG =
+  "Talking Photo is limited to 30 seconds. Please shorten your script.";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "https://app.creafy.ai",
@@ -60,10 +72,23 @@ async function callHeygenCreateVideo(body: object) {
   return { heygenRes, heygenData };
 }
 
+function countWords(text: string): number {
+  return text.trim().split(/\s+/).filter(Boolean).length;
+}
+
+// A numeric duration/audio field is only rejected when the client sends one.
+// This route does not forward duration to HeyGen; length comes from the script.
+function explicitDurationOverCap(...values: unknown[]): boolean {
+  return values.some(
+    (value) =>
+      typeof value === "number" && Number.isFinite(value) && value > TALKING_PHOTO_MAX_SECONDS
+  );
+}
+
 // Provisional until HeyGen returns duration. Avatar 6 Turbo 1080p is $0.05/s ($3.00/min).
 // Speech is ~2.5 words/sec. video-status replaces this with duration_seconds * 0.05.
 function estimateHeygenCostUsd(script: string): number {
-  const words = script.trim().split(/\s+/).filter(Boolean).length;
+  const words = countWords(script);
   const seconds = words / 2.5;
   return Number((seconds * 0.05).toFixed(4));
 }
@@ -111,13 +136,30 @@ export async function POST(req: NextRequest) {
     const userId = user.id;
 
     // 2. Validar inputs
-    const { script, avatar_name, voice_name, avatar_id: heygenAvatarId, voice_id: heygenVoiceId } = await req.json();
+    const {
+      script,
+      avatar_name,
+      voice_name,
+      avatar_id: heygenAvatarId,
+      voice_id: heygenVoiceId,
+      duration,
+      duration_seconds,
+      audio_duration,
+      audio,
+    } = await req.json();
 
     if (!script || typeof script !== "string" || script.trim().length === 0) {
       return jsonResponse({ error: "Script is required" }, 400);
     }
-    if (script.length > 2000) {
-      return jsonResponse({ error: "Script exceeds 2000 characters" }, 400);
+    const trimmedScript = script.trim();
+    if (trimmedScript.length > TALKING_PHOTO_MAX_CHARS) {
+      return jsonResponse({ error: TALKING_PHOTO_SCRIPT_TOO_LONG }, 400);
+    }
+    if (countWords(trimmedScript) > TALKING_PHOTO_MAX_WORDS) {
+      return jsonResponse({ error: TALKING_PHOTO_TOO_MANY_WORDS }, 400);
+    }
+    if (explicitDurationOverCap(duration, duration_seconds, audio_duration, audio)) {
+      return jsonResponse({ error: TALKING_PHOTO_DURATION_TOO_LONG }, 400);
     }
     if (!avatar_name && !heygenAvatarId) return jsonResponse({ error: "Avatar is required" }, 400);
     if (!voice_name && !heygenVoiceId) return jsonResponse({ error: "Voice is required" }, 400);
@@ -190,7 +232,7 @@ export async function POST(req: NextRequest) {
     const basePayload = {
       type: "avatar",
       avatar_id: avatarProviderIdToUse,
-      script: script.trim(),
+      script: trimmedScript,
       voice_id: voiceProviderIdToUse,
       aspect_ratio: "9:16",
       resolution: "720p",
@@ -267,7 +309,6 @@ export async function POST(req: NextRequest) {
     console.log(`HeyGen job created: ${providerJobId}`);
 
     // 6. Inserir video no Supabase
-    const trimmedScript = script.trim();
     const videoRow: any = {
       user_id: userId,
       script: trimmedScript,
