@@ -1,22 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
 
 /*
-  Video Status — polls HeyGen pra status do video e atualiza Supabase.
+  Video Status — polls o provider do vídeo e atualiza Supabase.
 
   GET /api/video-status?video_id=xxx
   Authorization: Bearer <user_token>
 
-  Fluxo:
+  HeyGen (provider diferente de wavespeed):
   1. Valida auth + ownership
   2. Se video ja ta ready/failed → retorna direto
   3. Se processing → chama HeyGen GET /v3/videos/{id}
   4. Se completed → atualiza Supabase (status: ready, video_url, thumbnail_url)
   5. Se failed → atualiza Supabase (status: failed, error_message)
 
-  Env vars: HEYGEN_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+  WaveSpeed (provider wavespeed, status processing):
+  GET /api/v3/predictions/{id}/result
+  completed/succeeded → status completed, video_url, face_swapped_video_url
+  failed (e cancelled/timeout/deleted) → status failed
+
+  Env vars: HEYGEN_API_KEY, WAVESPEED_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 */
 
 const HEYGEN_API_KEY = process.env.HEYGEN_API_KEY || "";
+const WAVESPEED_API_KEY = process.env.WAVESPEED_API_KEY || "";
 const SUPABASE_URL = process.env.SUPABASE_URL || "";
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
 
@@ -46,9 +52,150 @@ async function supabaseFetch(path: string, options: RequestInit = {}) {
   });
 }
 
+function readWaveSpeedTask(body: any): any {
+  if (body?.data && typeof body.data === "object" && !Array.isArray(body.data)) {
+    return body.data;
+  }
+  return body && typeof body === "object" ? body : {};
+}
+
+function readOutputUrl(task: any, body: any): string {
+  const pools = [task?.outputs, body?.data?.outputs, body?.outputs];
+  for (const outputs of pools) {
+    if (!Array.isArray(outputs) || outputs.length === 0) continue;
+    const first = outputs[0];
+    if (typeof first === "string" && first.trim()) return first.trim();
+    if (first && typeof first === "object") {
+      const url = first.url || first.video_url || first.video;
+      if (typeof url === "string" && url.trim()) return url.trim();
+    }
+  }
+  return "";
+}
+
+function readWaveSpeedError(task: any, status: string): string {
+  const error = task?.error;
+  if (typeof error === "string" && error.trim()) return error.trim().slice(0, 1000);
+  if (error && typeof error === "object") {
+    if (typeof error.message === "string" && error.message.trim()) {
+      return error.message.trim().slice(0, 1000);
+    }
+    try {
+      return JSON.stringify(error).slice(0, 1000);
+    } catch {
+      return status;
+    }
+  }
+  if (status === "failed") return "Face swap failed";
+  return `Face swap ${status}`;
+}
+
+async function updateVideo(videoId: string, fields: Record<string, unknown>) {
+  const patchRes = await supabaseFetch(`/rest/v1/videos?id=eq.${encodeURIComponent(videoId)}`, {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify(fields),
+  });
+  if (!patchRes.ok) {
+    console.error("Failed to update video:", videoId, patchRes.status);
+  }
+  return patchRes.ok;
+}
+
+// Terminal WaveSpeed failures besides `failed`. Stop polling; deletion and timeout do not recover.
+const WAVESPEED_FAILURE_STATUSES = new Set(["failed", "cancelled", "canceled", "timeout", "deleted"]);
+
+async function handleWaveSpeedVideo(videoId: string, video: any) {
+  if (video.status !== "processing") {
+    return jsonResponse({
+      status: video.status,
+      video_url: video.video_url,
+      face_swapped_video_url: video.face_swapped_video_url,
+      thumbnail_url: video.thumbnail_url,
+      duration_seconds: video.duration_seconds,
+      ...(video.status === "failed" ? { error_message: video.error_message } : {}),
+    });
+  }
+
+  if (!video.provider_job_id) {
+    return jsonResponse({ status: "processing" });
+  }
+
+  if (!WAVESPEED_API_KEY) {
+    console.error("Missing WAVESPEED_API_KEY for video-status");
+    return jsonResponse({ error: "Server error" }, 500);
+  }
+
+  const resultRes = await fetch(
+    `https://api.wavespeed.ai/api/v3/predictions/${encodeURIComponent(video.provider_job_id)}/result`,
+    {
+      headers: { Authorization: `Bearer ${WAVESPEED_API_KEY}` },
+      cache: "no-store",
+    }
+  );
+
+  if (!resultRes.ok) {
+    console.error("WaveSpeed status check failed:", resultRes.status);
+    return jsonResponse({ status: "processing" });
+  }
+
+  const body = await resultRes.json().catch(() => null);
+  const task = readWaveSpeedTask(body);
+  const wavespeedStatus = typeof task?.status === "string" ? task.status.toLowerCase() : "";
+
+  if (wavespeedStatus === "completed" || wavespeedStatus === "succeeded") {
+    const videoUrl = readOutputUrl(task, body);
+    if (!videoUrl) {
+      console.error(`WaveSpeed job ${video.provider_job_id} completed without an output URL`);
+      const errorMsg = "Face swap completed without an output URL";
+      const saved = await updateVideo(videoId, {
+        status: "failed",
+        pipeline_stage: "failed",
+        error_message: errorMsg,
+      });
+      if (!saved) return jsonResponse({ status: "processing" });
+      return jsonResponse({ status: "failed", error_message: errorMsg });
+    }
+
+    const saved = await updateVideo(videoId, {
+      status: "completed",
+      pipeline_stage: "completed",
+      video_url: videoUrl,
+      face_swapped_video_url: videoUrl,
+      completed_at: new Date().toISOString(),
+    });
+    if (!saved) return jsonResponse({ status: "processing" });
+
+    console.log(`Face swap ${videoId} completed`);
+
+    return jsonResponse({
+      status: "completed",
+      video_url: videoUrl,
+      face_swapped_video_url: videoUrl,
+      thumbnail_url: video.thumbnail_url,
+      duration_seconds: video.duration_seconds,
+    });
+  }
+
+  if (WAVESPEED_FAILURE_STATUSES.has(wavespeedStatus)) {
+    const errorMsg = readWaveSpeedError(task, wavespeedStatus);
+    const saved = await updateVideo(videoId, {
+      status: "failed",
+      pipeline_stage: "failed",
+      error_message: errorMsg,
+    });
+    if (!saved) return jsonResponse({ status: "processing" });
+
+    console.log(`Face swap ${videoId} failed: ${errorMsg}`);
+    return jsonResponse({ status: "failed", error_message: errorMsg });
+  }
+
+  return jsonResponse({ status: "processing" });
+}
+
 export async function GET(req: NextRequest) {
   try {
-    if (!HEYGEN_API_KEY || !SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
+    if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
       return jsonResponse({ error: "Server error" }, 500);
     }
 
@@ -78,6 +225,14 @@ export async function GET(req: NextRequest) {
       return jsonResponse({ error: "Video not found" }, 404);
     }
     const video = videos[0];
+
+    if (video.provider === "wavespeed") {
+      return handleWaveSpeedVideo(videoId, video);
+    }
+
+    if (!HEYGEN_API_KEY) {
+      return jsonResponse({ error: "Server error" }, 500);
+    }
 
     // Se ja ta pronto ou falhou, retorna direto
     if (video.status === "ready" || video.status === "failed") {
