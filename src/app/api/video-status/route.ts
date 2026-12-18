@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { failVideoAndRefundCredits } from "../../../lib/credit-ledger";
+import { TALKING_PHOTO_USD_PER_SECOND } from "../../../lib/credits";
 
 /*
   Video Status — polls o provider do vídeo e atualiza Supabase.
+  Quando o job vira failed, devolve credits_charged uma única vez.
 
   GET /api/video-status?video_id=xxx
   Authorization: Bearer <user_token>
@@ -102,11 +105,26 @@ async function updateVideo(videoId: string, fields: Record<string, unknown>) {
   return patchRes.ok;
 }
 
+function needsCreditRefund(video: any): boolean {
+  const charged = Number(video?.credits_charged);
+  return video?.credits_refunded !== true && Number.isFinite(charged) && charged > 0;
+}
+
+// Already-failed rows can still owe a refund if the previous attempt crashed after the status write.
+async function refundSettledFailure(videoId: string, video: any) {
+  if (video?.status !== "failed" || !needsCreditRefund(video)) return;
+  const fields: Record<string, unknown> = { status: "failed" };
+  if (typeof video.error_message === "string" && video.error_message) fields.error_message = video.error_message;
+  if (typeof video.pipeline_stage === "string" && video.pipeline_stage) fields.pipeline_stage = video.pipeline_stage;
+  await failVideoAndRefundCredits(supabaseFetch, videoId, fields);
+}
+
 // Terminal WaveSpeed failures besides `failed`. Stop polling; deletion and timeout do not recover.
 const WAVESPEED_FAILURE_STATUSES = new Set(["failed", "cancelled", "canceled", "timeout", "deleted"]);
 
 async function handleWaveSpeedVideo(videoId: string, video: any) {
   if (video.status !== "processing") {
+    await refundSettledFailure(videoId, video);
     return jsonResponse({
       status: video.status,
       video_url: video.video_url,
@@ -148,7 +166,7 @@ async function handleWaveSpeedVideo(videoId: string, video: any) {
     if (!videoUrl) {
       console.error(`WaveSpeed job ${video.provider_job_id} completed without an output URL`);
       const errorMsg = "Face swap completed without an output URL";
-      const saved = await updateVideo(videoId, {
+      const saved = await failVideoAndRefundCredits(supabaseFetch, videoId, {
         status: "failed",
         pipeline_stage: "failed",
         error_message: errorMsg,
@@ -179,7 +197,7 @@ async function handleWaveSpeedVideo(videoId: string, video: any) {
 
   if (WAVESPEED_FAILURE_STATUSES.has(wavespeedStatus)) {
     const errorMsg = readWaveSpeedError(task, wavespeedStatus);
-    const saved = await updateVideo(videoId, {
+    const saved = await failVideoAndRefundCredits(supabaseFetch, videoId, {
       status: "failed",
       pipeline_stage: "failed",
       error_message: errorMsg,
@@ -236,6 +254,7 @@ export async function GET(req: NextRequest) {
 
     // Se ja ta pronto ou falhou, retorna direto
     if (video.status === "ready" || video.status === "failed") {
+      await refundSettledFailure(videoId, video);
       return jsonResponse({
         status: video.status,
         video_url: video.video_url,
@@ -267,13 +286,12 @@ export async function GET(req: NextRequest) {
       const videoUrl = data.video_url || "";
       const thumbnailUrl = data.thumbnail_url || "";
       const durationSeconds = data.duration ? Math.round(data.duration) : null;
-      // Avatar 6 Turbo 1080p is $0.05/s. Only write a cost when duration is known.
+      // Avatar 6 Turbo 1080p is $0.05/s. credits_charged stays at the quoted amount.
       const estimatedCostUsd =
         typeof durationSeconds === "number" && durationSeconds > 0
-          ? Number((durationSeconds * 0.05).toFixed(4))
+          ? Number((durationSeconds * TALKING_PHOTO_USD_PER_SECOND).toFixed(4))
           : null;
 
-      // Atualiza Supabase
       await supabaseFetch(`/rest/v1/videos?id=eq.${encodeURIComponent(videoId)}`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
@@ -307,13 +325,9 @@ export async function GET(req: NextRequest) {
             ? JSON.stringify(data.error)
             : "Video generation failed");
 
-      await supabaseFetch(`/rest/v1/videos?id=eq.${encodeURIComponent(videoId)}`, {
-        method: "PATCH",
-        headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({
-          status: "failed",
-          error_message: errorMsg,
-        }),
+      await failVideoAndRefundCredits(supabaseFetch, videoId, {
+        status: "failed",
+        error_message: errorMsg,
       });
 
       console.log(`Video ${videoId} failed: ${errorMsg}`);

@@ -1,18 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
+import { deductCredits, refundCredits } from "../../../lib/credit-ledger";
+import {
+  MAX_TALKING_PHOTO_CHARS,
+  creditsToUsd,
+  insufficientCreditsPayload,
+  talkingPhotoCreditsFromDuration,
+  talkingPhotoCreditsFromScript,
+  talkingPhotoSecondsFromScript,
+} from "../../../lib/credits";
 
 /*
-  Generate Video — valida auth, checa quota, chama HeyGen API, insere no Supabase.
+  Generate Video — valida auth, debita créditos, chama HeyGen API, insere no Supabase.
 
   Fluxo:
   1. Valida auth (Bearer token → Supabase /auth/v1/user)
-  2. Valida inputs (Talking Photo: script ≤ 450 chars and ≤ 85 words, ~30s; avatar, voice)
-  3. Checa quota (videos_used < videos_limit)
+  2. Valida inputs (script ≤ 5000 chars, avatar, voice). Sem teto de 30s, 450 caracteres ou 85 palavras.
+  3. Checa assinatura e debita créditos (5 por segundo) antes da HeyGen.
+     Com duração de áudio: ceil(segundos) × 5. Sem ela: ceil(caracteres / 15) × 5.
   4. Busca HeyGen IDs (avatars.provider_avatar_id, voices.provider_voice_id)
   5. Chama HeyGen POST /v3/videos (avatar, 9:16, 720p); retry once if the look requires an engine.
      Avatar 6, e qualquer invalid_parameter em resolution pedindo 1080p, sobe para 1080p uma vez.
-  6. Insere row em videos (status: processing, provider_job_id)
-  7. Incrementa profiles.videos_used via RPC
-  8. Retorna { video_id, status: 'processing' }
+  6. Se a HeyGen não criar o job, devolve os créditos. Senão grava videos.credits_charged
+  7. Retorna { video_id, status: 'processing', credits_charged, credits_remaining, credits_limit }
 
   Env vars: HEYGEN_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 */
@@ -20,18 +29,6 @@ import { NextRequest, NextResponse } from "next/server";
 const HEYGEN_API_KEY = process.env.HEYGEN_API_KEY || "";
 const SUPABASE_URL = process.env.SUPABASE_URL || "";
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
-
-// Talking Photo is HeyGen Avatar 6 Turbo 1080p at $0.05/s. Cap speech at ~30s
-// (~15 chars/sec → 450 characters, ~2.5 words/sec → 85 words), whichever comes first.
-const TALKING_PHOTO_MAX_CHARS = 450;
-const TALKING_PHOTO_MAX_WORDS = 85;
-const TALKING_PHOTO_MAX_SECONDS = 30;
-const TALKING_PHOTO_SCRIPT_TOO_LONG =
-  "Talking Photo is limited to ~30 seconds (max 450 characters). Please shorten your script.";
-const TALKING_PHOTO_TOO_MANY_WORDS =
-  "Talking Photo is limited to ~30 seconds (max 85 words). Please shorten your script.";
-const TALKING_PHOTO_DURATION_TOO_LONG =
-  "Talking Photo is limited to 30 seconds. Please shorten your script.";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "https://app.creafy.ai",
@@ -72,25 +69,12 @@ async function callHeygenCreateVideo(body: object) {
   return { heygenRes, heygenData };
 }
 
-function countWords(text: string): number {
-  return text.trim().split(/\s+/).filter(Boolean).length;
-}
-
-// A numeric duration/audio field is only rejected when the client sends one.
-// This route does not forward duration to HeyGen; length comes from the script.
-function explicitDurationOverCap(...values: unknown[]): boolean {
-  return values.some(
-    (value) =>
-      typeof value === "number" && Number.isFinite(value) && value > TALKING_PHOTO_MAX_SECONDS
-  );
-}
-
-// Provisional until HeyGen returns duration. Avatar 6 Turbo 1080p is $0.05/s ($3.00/min).
-// Speech is ~2.5 words/sec. video-status replaces this with duration_seconds * 0.05.
-function estimateHeygenCostUsd(script: string): number {
-  const words = countWords(script);
-  const seconds = words / 2.5;
-  return Number((seconds * 0.05).toFixed(4));
+// First positive finite number wins. Objects (an uploaded audio file) are ignored.
+function readAudioDurationSeconds(...values: unknown[]): number | null {
+  for (const value of values) {
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  }
+  return null;
 }
 
 function isAvatar6Engine(engineType: string | null): boolean {
@@ -113,6 +97,23 @@ function heygenRequires1080p(heygenData: any): boolean {
 }
 
 export async function POST(req: NextRequest) {
+  let chargedUserId: string | null = null;
+  let chargedAmount = 0;
+  let jobCreated = false;
+
+  // The video row is inserted only after HeyGen returns a job id, so a failed
+  // create refunds the profile charge directly.
+  const releaseUnstartedCharge = async () => {
+    if (!chargedUserId || chargedAmount <= 0 || jobCreated) return;
+    const userId = chargedUserId;
+    const amount = chargedAmount;
+    chargedAmount = 0;
+    const refunded = await refundCredits(supabaseFetch, userId, amount);
+    if (refunded !== "applied") {
+      console.error(`CREDIT_REFUND_FAILED user=${userId} amount=${amount} result=${refunded}`);
+    }
+  };
+
   try {
     if (!HEYGEN_API_KEY || !SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
       console.error("Missing env vars for generate-video");
@@ -152,21 +153,15 @@ export async function POST(req: NextRequest) {
       return jsonResponse({ error: "Script is required" }, 400);
     }
     const trimmedScript = script.trim();
-    if (trimmedScript.length > TALKING_PHOTO_MAX_CHARS) {
-      return jsonResponse({ error: TALKING_PHOTO_SCRIPT_TOO_LONG }, 400);
-    }
-    if (countWords(trimmedScript) > TALKING_PHOTO_MAX_WORDS) {
-      return jsonResponse({ error: TALKING_PHOTO_TOO_MANY_WORDS }, 400);
-    }
-    if (explicitDurationOverCap(duration, duration_seconds, audio_duration, audio)) {
-      return jsonResponse({ error: TALKING_PHOTO_DURATION_TOO_LONG }, 400);
+    if (trimmedScript.length > MAX_TALKING_PHOTO_CHARS) {
+      return jsonResponse({ error: `Script exceeds ${MAX_TALKING_PHOTO_CHARS} characters` }, 400);
     }
     if (!avatar_name && !heygenAvatarId) return jsonResponse({ error: "Avatar is required" }, 400);
     if (!voice_name && !heygenVoiceId) return jsonResponse({ error: "Voice is required" }, 400);
 
-    // 3. Checar quota
+    // 3. Checar assinatura. O débito acontece depois que avatar e voz existem.
     const profileRes = await supabaseFetch(
-      `/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=videos_used,videos_limit,subscription_status`
+      `/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=subscription_status`
     );
     const profiles = await profileRes.json();
     if (!profiles || profiles.length === 0) {
@@ -174,7 +169,7 @@ export async function POST(req: NextRequest) {
     }
     const profile = profiles[0];
 
-    // Block lapsed subscriptions before HeyGen or quota increment.
+    // Block lapsed subscriptions before HeyGen or the credit deduction.
     // active, trialing, and null/undefined stay allowed for older profiles.
     const subscriptionStatus = profile.subscription_status;
     if (
@@ -185,11 +180,7 @@ export async function POST(req: NextRequest) {
       return jsonResponse({ error: "Subscription inactive" }, 403);
     }
 
-    if (profile.videos_used >= profile.videos_limit) {
-      return jsonResponse({ error: "Video limit reached. Upgrade your plan for more videos." }, 403);
-    }
-
-    // 4. Resolver HeyGen avatar_id e voice_id
+    // 4. Resolver HeyGen avatar_id e voice_id. Falha aqui não debita créditos.
     let avatarProviderIdToUse: string;
     let avatarDbId: string | null = null;
 
@@ -228,7 +219,25 @@ export async function POST(req: NextRequest) {
       voiceDbId = voicesData[0].id;
     }
 
-    // 5. Chamar HeyGen API
+    // Credits are computed here. A client-supplied credit amount is never read.
+    // An explicit audio duration bills ceil(seconds) × 5; otherwise the script does.
+    const audioSeconds = readAudioDurationSeconds(audio_duration, duration_seconds, duration, audio);
+    const billedSeconds = audioSeconds != null ? Math.ceil(audioSeconds) : talkingPhotoSecondsFromScript(trimmedScript);
+    const creditsRequired = audioSeconds != null
+      ? talkingPhotoCreditsFromDuration(audioSeconds)
+      : talkingPhotoCreditsFromScript(trimmedScript);
+    const deducted = await deductCredits(supabaseFetch, userId, creditsRequired);
+    if (!deducted) return jsonResponse({ error: "Server error" }, 500);
+    if (!deducted.success) {
+      if (deducted.credits_used == null && deducted.credits_limit == null) {
+        return jsonResponse({ error: "Profile not found" }, 404);
+      }
+      return jsonResponse(insufficientCreditsPayload(creditsRequired, deducted), 402);
+    }
+    chargedUserId = userId;
+    chargedAmount = creditsRequired;
+
+    // 5. Chamar HeyGen API. Retries abaixo reaproveitam o mesmo débito.
     const basePayload = {
       type: "avatar",
       avatar_id: avatarProviderIdToUse,
@@ -297,18 +306,21 @@ export async function POST(req: NextRequest) {
 
     if (!heygenRes.ok || heygenData.error) {
       console.error("HeyGen error:", JSON.stringify(heygenData));
+      await releaseUnstartedCharge();
       return jsonResponse({ error: "Video generation failed. Please try again." }, 502);
     }
 
     const providerJobId = heygenData.data?.video_id;
     if (!providerJobId) {
       console.error("No video_id in HeyGen response:", JSON.stringify(heygenData));
+      await releaseUnstartedCharge();
       return jsonResponse({ error: "Video generation failed" }, 502);
     }
 
+    jobCreated = true;
     console.log(`HeyGen job created: ${providerJobId}`);
 
-    // 6. Inserir video no Supabase
+    // 6. Inserir video no Supabase. Avatar 6 Turbo 1080p is US$ 0.05/s = 5 credits/s.
     const videoRow: any = {
       user_id: userId,
       script: trimmedScript,
@@ -317,7 +329,9 @@ export async function POST(req: NextRequest) {
       provider_job_id: providerJobId,
       provider_avatar_id: avatarProviderIdToUse,
       provider_voice_id: voiceProviderIdToUse,
-      estimated_cost_usd: estimateHeygenCostUsd(trimmedScript),
+      duration_seconds: billedSeconds,
+      credits_charged: creditsRequired,
+      estimated_cost_usd: creditsToUsd(creditsRequired),
     };
     if (avatarDbId) videoRow.avatar_id = avatarDbId;
     if (voiceDbId) videoRow.voice_id = voiceDbId;
@@ -332,23 +346,24 @@ export async function POST(req: NextRequest) {
     const videoId = insertedVideos?.[0]?.id;
 
     if (!insertRes.ok || !videoId) {
-      console.error("Failed to insert video:", JSON.stringify(insertedVideos));
+      console.error(
+        `HeyGen job ${providerJobId} was created but the video row was not saved. Credits remain charged.`,
+        JSON.stringify(insertedVideos),
+      );
       return jsonResponse({ error: "Failed to save video" }, 500);
     }
-
-    // 7. Incrementar videos_used
-    await supabaseFetch("/rest/v1/rpc/increment_videos_used", {
-      method: "POST",
-      body: JSON.stringify({ user_id_param: userId }),
-    });
 
     return jsonResponse({
       video_id: videoId,
       provider_job_id: providerJobId,
       status: "processing",
+      credits_charged: creditsRequired,
+      credits_remaining: deducted.credits_remaining ?? 0,
+      credits_limit: deducted.credits_limit ?? 0,
     });
   } catch (error) {
     console.error("generate-video error:", error);
+    await releaseUnstartedCharge();
     return jsonResponse({ error: "Server error" }, 500);
   }
 }

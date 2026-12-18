@@ -4,6 +4,7 @@ export type VideoCostInput = {
   type: string | null;
   duration_seconds: number | string | null;
   estimated_cost_usd: number | string | null;
+  credits_charged?: number | string | null;
 };
 
 export type PaymentCostInput = {
@@ -16,12 +17,14 @@ export type PaymentCostInput = {
 export type ProviderSlice = {
   videos: number;
   cost_brl: number;
+  credits_charged: number;
 };
 
 export type InternalCostUser = {
   user_id: string;
   email: string | null;
   videos_count: number;
+  credits_charged: number;
   providers: Record<string, ProviderSlice>;
   total_cost_usd: number;
   total_cost_brl: number;
@@ -34,6 +37,7 @@ export type InternalCostProvider = {
   label: string;
   videos_count: number;
   total_seconds: number;
+  credits_charged: number;
   cost_usd: number;
   cost_brl: number;
 };
@@ -84,6 +88,12 @@ function storedUsd(value: number | string | null | undefined): number | null {
   return Math.max(0, parsed);
 }
 
+export function creditsCharged(row: Pick<VideoCostInput, "credits_charged">): number {
+  const value = num(row.credits_charged);
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.round(value);
+}
+
 export function resolveVideoCost(row: VideoCostInput): { provider: string; seconds: number; costUsd: number } {
   const provider = canonicalProvider(row.provider, row.type);
   const duration = num(row.duration_seconds);
@@ -91,6 +101,7 @@ export function resolveVideoCost(row: VideoCostInput): { provider: string; secon
   const stored = storedUsd(row.estimated_cost_usd);
   const wavespeed = provider === "wavespeed";
   const heygen = provider === "heygen";
+  const credits = creditsCharged(row);
 
   // HeyGen Avatar 6 Turbo 1080p bills $0.05/s. A saved cost is only a script
   // estimate until duration_seconds exists; then duration wins over that estimate
@@ -102,6 +113,10 @@ export function resolveVideoCost(row: VideoCostInput): { provider: string; secon
 
   if (stored !== null) {
     return { provider, seconds: hasDuration ? duration : 0, costUsd: stored };
+  }
+  // 1 credit = US$ 0.01. Use it when the real cost was not stored on the row.
+  if (credits > 0) {
+    return { provider, seconds: hasDuration ? duration : 0, costUsd: credits * 0.01 };
   }
   if (wavespeed) {
     const seconds = hasDuration ? duration : 30;
@@ -129,12 +144,15 @@ function netBrlCents(payment: PaymentCostInput, rate: number, unknown: Set<strin
   return net;
 }
 
+type UsageSlice = { videos: number; seconds: number; costUsd: number; credits: number };
+
 type UserBucket = {
   user_id: string;
   videos_count: number;
   seconds: number;
   costUsd: number;
-  providers: Map<string, { videos: number; seconds: number; costUsd: number }>;
+  credits: number;
+  providers: Map<string, UsageSlice>;
   revenueCents: number;
 };
 
@@ -149,7 +167,7 @@ export function buildInternalCosts(input: {
 }) {
   const unknown = new Set<string>();
   const users = new Map<string, UserBucket>();
-  const providers = new Map<string, { videos: number; seconds: number; costUsd: number }>();
+  const providers = new Map<string, UsageSlice>();
 
   function userBucket(userId: string): UserBucket {
     const found = users.get(userId);
@@ -159,6 +177,7 @@ export function buildInternalCosts(input: {
       videos_count: 0,
       seconds: 0,
       costUsd: 0,
+      credits: 0,
       providers: new Map(),
       revenueCents: 0,
     };
@@ -170,20 +189,24 @@ export function buildInternalCosts(input: {
     const userId = (video.user_id || "").trim();
     if (!userId) continue;
     const cost = resolveVideoCost(video);
+    const charged = creditsCharged(video);
     const bucket = userBucket(userId);
     bucket.videos_count += 1;
     bucket.seconds += cost.seconds;
     bucket.costUsd += cost.costUsd;
-    const slice = bucket.providers.get(cost.provider) || { videos: 0, seconds: 0, costUsd: 0 };
+    bucket.credits += charged;
+    const slice = bucket.providers.get(cost.provider) || { videos: 0, seconds: 0, costUsd: 0, credits: 0 };
     slice.videos += 1;
     slice.seconds += cost.seconds;
     slice.costUsd += cost.costUsd;
+    slice.credits += charged;
     bucket.providers.set(cost.provider, slice);
 
-    const provider = providers.get(cost.provider) || { videos: 0, seconds: 0, costUsd: 0 };
+    const provider = providers.get(cost.provider) || { videos: 0, seconds: 0, costUsd: 0, credits: 0 };
     provider.videos += 1;
     provider.seconds += cost.seconds;
     provider.costUsd += cost.costUsd;
+    provider.credits += charged;
     providers.set(cost.provider, provider);
   }
 
@@ -203,6 +226,7 @@ export function buildInternalCosts(input: {
       providerRecord[provider] = {
         videos: slice.videos,
         cost_brl: round2(slice.costUsd * rate),
+        credits_charged: Math.round(slice.credits),
       };
     }
     const email = input.emails.get(bucket.user_id)?.trim() || null;
@@ -210,6 +234,7 @@ export function buildInternalCosts(input: {
       user_id: bucket.user_id,
       email,
       videos_count: bucket.videos_count,
+      credits_charged: Math.round(bucket.credits),
       providers: providerRecord,
       total_cost_usd: totalCostUsd,
       total_cost_brl: totalCostBrl,
@@ -226,6 +251,7 @@ export function buildInternalCosts(input: {
       label: providerLabel(provider),
       videos_count: slice.videos,
       total_seconds: Math.round(slice.seconds),
+      credits_charged: Math.round(slice.credits),
       cost_usd: costUsd,
       cost_brl: round2(costUsd * rate),
     };
@@ -243,6 +269,7 @@ export function buildInternalCosts(input: {
     until: input.until,
     totals: {
       videos_count: videosCount,
+      credits_charged: byUser.reduce((sum, user) => sum + user.credits_charged, 0),
       total_cost_usd: totalCostUsd,
       total_cost_brl: totalCostBrl,
       avg_cost_per_user_brl: byUser.length > 0 ? round2(totalCostBrl / byUser.length) : 0,
