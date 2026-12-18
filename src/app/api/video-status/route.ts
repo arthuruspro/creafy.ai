@@ -4,7 +4,7 @@ import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { failVideoAndRefundCredits } from "../../../lib/credit-ledger";
 import { TALKING_PHOTO_USD_PER_SECOND } from "../../../lib/credits";
-import { downloadToFile, extractAudioMp3, muxVideoWithAudio } from "../../../lib/ffmpeg-media";
+import { extractAudioMp3 } from "../../../lib/ffmpeg-media";
 import { advanceVoiceSwap, type PolledJob } from "../../../lib/voice-swap-pipeline";
 
 /*
@@ -26,10 +26,12 @@ import { advanceVoiceSwap, type PolledJob } from "../../../lib/voice-swap-pipeli
   completed/succeeded → status completed, video_url, face_swapped_video_url
   failed (e cancelled/timeout/deleted) → status failed, refund único de credits_charged
 
-  Face swap com voice_swap_enabled:
-  face_swapping → extrai o áudio, envia ao elevenlabs/voice-changer, vira voice_swapping
-  voice_swapping → muxa o vídeo com a voz nova (vídeo copiado, áudio aac) e completa
-  Um poll concorrente perde o update condicional de pipeline_stage e não avança de novo.
+  Face swap e body swap com voice_swap_enabled:
+  face_swapping | body_swapping → extrai o áudio, envia ao elevenlabs/voice-changer, vira voice_swapping
+  voice_swapping → envia o vídeo trocado e o áudio novo ao wavespeed-ai/latentsync, vira lip_syncing
+  lip_syncing → o output do LatentSync já tem a voz nova e é o vídeo final (sem mux)
+  Um poll concorrente perde o update condicional de pipeline_stage e não envia de novo.
+  Sem voice_swap_enabled, face swap e body swap completam no primeiro resultado da WaveSpeed.
 
   Product Ad (type product_ad) é um pipeline de duas etapas e é tratado antes do
   provider, porque a etapa 2 troca provider pra heygen:
@@ -243,7 +245,25 @@ async function submitVoiceChanger(audioUrl: string, voiceId: string): Promise<{ 
   return { ok: true, jobId };
 }
 
-async function handleFaceVoiceSwap(videoId: string, video: any) {
+async function submitLipSync(videoUrl: string, audioUrl: string): Promise<{ ok: boolean; jobId: string }> {
+  const res = await fetch("https://api.wavespeed.ai/api/v3/wavespeed-ai/latentsync", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${WAVESPEED_API_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ video: videoUrl, audio: audioUrl }),
+  });
+  const data = await res.json().catch(() => null);
+  const jobId = readPredictionId(data);
+  if (!res.ok || !jobId) {
+    console.error("WaveSpeed lip sync failed:", data?.message || data?.error || res.status);
+    return { ok: false, jobId: "" };
+  }
+  return { ok: true, jobId };
+}
+
+async function handleVoiceSwap(videoId: string, video: any) {
   if (video.status !== "processing") {
     await refundSettledFailure(videoId, video);
     return jsonResponse({
@@ -266,8 +286,7 @@ async function handleFaceVoiceSwap(videoId: string, video: any) {
     extractAudio: extractAudioMp3,
     uploadObject,
     submitVoiceChanger,
-    download: downloadToFile,
-    mux: muxVideoWithAudio,
+    submitLipSync,
     tmpPath: (name) => path.join(os.tmpdir(), name.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 120)),
     cleanup: async (paths) => {
       await Promise.all(paths.map((file) => unlink(file).catch(() => undefined)));
@@ -627,8 +646,8 @@ async function handleVideoTranslate(videoId: string, video: any) {
 }
 
 async function handleWaveSpeedVideo(videoId: string, video: any) {
-  if (video?.type === "face_swap" && video?.voice_swap_enabled === true) {
-    return handleFaceVoiceSwap(videoId, video);
+  if ((video?.type === "face_swap" || video?.type === "body_swap") && video?.voice_swap_enabled === true) {
+    return handleVoiceSwap(videoId, video);
   }
 
   const product = video?.type === "body_swap" ? "Body swap" : "Face swap";

@@ -3,9 +3,11 @@
   Pro is US$ 29/month = 1,000 credits, reset every billing period (they do not accumulate).
 
   Face Swap (WaveSpeedAI video-face-swap) is 1 credit per second (US$ 0.01/s).
-  Optional Voice Changer (WaveSpeedAI elevenlabs/voice-changer) adds US$ 0.004/s.
-  Face + Voice is US$ 0.014/s, charged as ceil(duration × 1.4) credits, max 5 minutes.
+  Optional voice swap adds WaveSpeed elevenlabs/voice-changer (US$ 0.004/s)
+  and LatentSync (wavespeed-ai/latentsync, US$ 0.01/s, whole seconds, minimum 3s).
+  Face + voice + lip sync is US$ 0.024/s above 3 seconds, max 5 minutes.
   Body Swap (WaveSpeedAI pruna-ai/p-video-2-pro/replace, 1080p) is 12 credits per second (US$ 0.12/s).
+  Body + voice + lip sync is US$ 0.134/s above 3 seconds. Lip sync is still at least 3 credits.
   Talking Photo (HeyGen Avatar 6 Turbo 1080p) is 5 credits per second (US$ 0.05/s).
   Talking Photo seconds are estimated at ~15 characters of script per second.
   Product Ad is one WaveSpeed google/nano-banana-pro/edit image (US$ 0.126 = 13 credits)
@@ -21,12 +23,16 @@ export const CREDIT_USD = 0.01;
 export const FACE_SWAP_CREDITS_PER_SECOND = 1;
 export const FACE_SWAP_USD_PER_SECOND = FACE_SWAP_CREDITS_PER_SECOND * CREDIT_USD;
 export const VOICE_CHANGER_USD_PER_SECOND = 0.004;
-export const FACE_AND_VOICE_USD_PER_SECOND = 0.014;
+export const LIP_SYNC_USD_PER_SECOND = 0.01;
+export const LIP_SYNC_MIN_SECONDS = 3;
+// Rates at or above the 3s lip-sync minimum. Shorter clips still pay for 3s of LatentSync.
+export const FACE_AND_VOICE_USD_PER_SECOND = FACE_SWAP_USD_PER_SECOND + VOICE_CHANGER_USD_PER_SECOND + LIP_SYNC_USD_PER_SECOND;
 export const BODY_SWAP_CREDITS_PER_SECOND = 12;
 export const TALKING_PHOTO_CREDITS_PER_SECOND = 5;
 export const TALKING_PHOTO_CHARS_PER_SECOND = 15;
 export const TALKING_PHOTO_USD_PER_SECOND = TALKING_PHOTO_CREDITS_PER_SECOND * CREDIT_USD;
 export const BODY_SWAP_USD_PER_SECOND = BODY_SWAP_CREDITS_PER_SECOND * CREDIT_USD;
+export const BODY_AND_VOICE_USD_PER_SECOND = BODY_SWAP_USD_PER_SECOND + VOICE_CHANGER_USD_PER_SECOND + LIP_SYNC_USD_PER_SECOND;
 
 // google/nano-banana-pro/edit at 1k is US$ 0.126. 1 credit is US$ 0.01, so the image is 13 credits.
 export const PRODUCT_AD_COMPOSITE_USD = 0.126;
@@ -73,14 +79,36 @@ export function faceSwapWithVoiceDurationError(durationSeconds: unknown): string
   return null;
 }
 
-// US$ 0.01 face swap + US$ 0.004 voice changer = 1.4 credits per second, rounded up.
-export function faceSwapWithVoiceCredits(durationSeconds: number): number {
-  const milliCredits = Math.round(durationSeconds * 1400);
+// Whole seconds, same rounding body swap and LatentSync use. Face swap's own
+// credit function ceils too; durations below 1s are already rejected by the routes.
+export function billedSeconds(durationSeconds: number): number {
+  return Math.max(1, Math.ceil(durationSeconds));
+}
+
+// US$ 0.004/s = 0.4 credit/s, rounded up to a whole credit.
+export function voiceChangerCredits(durationSeconds: number): number {
+  const milliCredits = billedSeconds(durationSeconds) * 400;
   return Math.max(1, Math.ceil(milliCredits / 1000));
 }
 
+// US$ 0.01/s, duration rounded up, minimum 3 seconds (3 credits).
+export function lipSyncCredits(durationSeconds: number): number {
+  return Math.max(LIP_SYNC_MIN_SECONDS, billedSeconds(durationSeconds));
+}
+
+function voiceAndLipSyncCostUsd(baseUsdPerSecond: number, durationSeconds: number): number {
+  const seconds = billedSeconds(durationSeconds);
+  const lipSeconds = lipSyncCredits(durationSeconds);
+  return Number((seconds * baseUsdPerSecond + seconds * VOICE_CHANGER_USD_PER_SECOND + lipSeconds * LIP_SYNC_USD_PER_SECOND).toFixed(4));
+}
+
+// Face credits + voice credits + lip-sync credits. 10s = 10 + 4 + 10 = 24.
+export function faceSwapWithVoiceCredits(durationSeconds: number): number {
+  return faceSwapCredits(durationSeconds) + voiceChangerCredits(durationSeconds) + lipSyncCredits(durationSeconds);
+}
+
 export function faceSwapWithVoiceCostUsd(durationSeconds: number): number {
-  return Number((durationSeconds * FACE_AND_VOICE_USD_PER_SECOND).toFixed(4));
+  return voiceAndLipSyncCostUsd(FACE_SWAP_USD_PER_SECOND, durationSeconds);
 }
 
 export function bodySwapDurationError(durationSeconds: unknown): string | null {
@@ -96,6 +124,16 @@ export function bodySwapDurationError(durationSeconds: unknown): string | null {
 // Official 1080p price is US$ 0.12/s. Duration is rounded up to a whole second, 1s minimum.
 export function bodySwapCredits(durationSeconds: number): number {
   return Math.max(1, Math.ceil(durationSeconds)) * BODY_SWAP_CREDITS_PER_SECOND;
+}
+
+// Body credits plus only the voice-changer and LatentSync portions. 10s = 120 + 4 + 10 = 134.
+// A 1s clip is 12 + 1 + 3 = 16 because LatentSync bills at least 3 seconds.
+export function bodySwapWithVoiceCredits(durationSeconds: number): number {
+  return bodySwapCredits(durationSeconds) + voiceChangerCredits(durationSeconds) + lipSyncCredits(durationSeconds);
+}
+
+export function bodySwapWithVoiceCostUsd(durationSeconds: number): number {
+  return voiceAndLipSyncCostUsd(BODY_SWAP_USD_PER_SECOND, durationSeconds);
 }
 
 export function talkingPhotoSecondsFromScript(script: string): number {

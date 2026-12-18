@@ -404,3 +404,113 @@ describe("GET /api/video-status video translate", { concurrency: 1 }, () => {
     assert.equal(installed.calls.filter((call) => call.url.includes("refund_credits")).length, 1);
   });
 });
+
+describe("GET /api/video-status body swap voice", { concurrency: 1 }, () => {
+  test("body swap without voice still completes from the WaveSpeed result", async () => {
+    const video: VideoRow = {
+      id: "video-1",
+      user_id: "user-1",
+      type: "body_swap",
+      provider: "wavespeed",
+      pipeline_stage: "body_swap",
+      status: "processing",
+      provider_job_id: "ws-body",
+      credits_charged: 120,
+      credits_refunded: false,
+      duration_seconds: 10,
+      thumbnail_url: null,
+    };
+    const installed = mockStatus(video, {
+      wavespeed: { body: { data: { status: "completed", outputs: ["https://cdn.example/body.mp4"] } } },
+    });
+    const body = await (await GET(statusRequest())).json();
+    assert.equal(body.status, "completed");
+    assert.equal(body.video_url, "https://cdn.example/body.mp4");
+    assert.equal(video.status, "completed");
+    assert.equal(video.pipeline_stage, "completed");
+    assert.equal(installed.calls.some((call) => call.url.includes("latentsync")), false);
+    assert.equal(installed.calls.some((call) => call.url.includes("voice-changer")), false);
+  });
+
+  test("body swap with voice does not finish when the swap result is ready", async () => {
+    const video: VideoRow = {
+      id: "video-1",
+      user_id: "user-1",
+      type: "body_swap",
+      provider: "wavespeed",
+      pipeline_stage: "body_swapping",
+      status: "processing",
+      provider_job_id: "ws-body",
+      source_video_path: "user-1/clip.mp4",
+      target_voice_id: "Alicia",
+      voice_swap_enabled: true,
+      credits_charged: 134,
+      credits_refunded: false,
+      duration_seconds: 10,
+    };
+    const installed = mockStatus(video, {
+      wavespeed: { body: { data: { status: "completed", outputs: ["https://cdn.example/body.mp4"] } } },
+    });
+    const body = await (await GET(statusRequest())).json();
+    assert.equal(body.status, "processing");
+    assert.equal(body.pipeline_stage, "body_swapping");
+    assert.equal(video.status, "processing");
+    assert.equal(installed.calls.some((call) => call.url.includes("latentsync")), false);
+    assert.equal(installed.calls.some((call) => call.url.includes("voice-changer")), false);
+  });
+
+  test("face swap with voice does not finish when the swap result is ready", async () => {
+    const video: VideoRow = {
+      id: "video-1",
+      user_id: "user-1",
+      type: "face_swap",
+      provider: "wavespeed",
+      pipeline_stage: "face_swapping",
+      status: "processing",
+      provider_job_id: "ws-face",
+      source_video_path: "user-1/clip.mp4",
+      target_voice_id: "Alicia",
+      voice_swap_enabled: true,
+      credits_charged: 24,
+      credits_refunded: false,
+      duration_seconds: 10,
+    };
+    const installed = mockStatus(video, {
+      wavespeed: { body: { data: { status: "completed", outputs: ["https://cdn.example/face.mp4"] } } },
+    });
+    const body = await (await GET(statusRequest())).json();
+    assert.equal(body.status, "processing");
+    assert.equal(body.pipeline_stage, "face_swapping");
+    assert.notEqual(video.status, "completed");
+    assert.equal(installed.calls.some((call) => call.url.includes("latentsync")), false);
+  });
+
+  test("body swap with voice refunds the full charge when the swap fails", async () => {
+    const video: VideoRow = {
+      id: "video-1",
+      user_id: "user-1",
+      type: "body_swap",
+      provider: "wavespeed",
+      pipeline_stage: "body_swapping",
+      status: "processing",
+      provider_job_id: "ws-body",
+      voice_swap_enabled: true,
+      target_voice_id: "Alicia",
+      credits_charged: 134,
+      credits_refunded: false,
+    };
+    const installed = mockStatus(video, {
+      wavespeed: { body: { data: { status: "failed", error: "model rejected the clip" } } },
+    });
+    const first = await GET(statusRequest());
+    assert.deepEqual(await first.json(), { status: "failed", error_message: "model rejected the clip" });
+    const refunds = installed.calls.filter((call) => call.url.includes("refund_credits"));
+    assert.equal(refunds.length, 1);
+    assert.deepEqual(refunds[0].body, { p_user_id: "user-1", p_amount: 134 });
+    assert.equal(installed.calls.some((call) => call.url.includes("latentsync")), false);
+
+    const second = await GET(statusRequest());
+    assert.equal((await second.json()).status, "failed");
+    assert.equal(installed.calls.filter((call) => call.url.includes("refund_credits")).length, 1);
+  });
+});

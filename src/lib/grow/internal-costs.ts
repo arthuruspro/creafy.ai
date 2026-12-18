@@ -1,3 +1,5 @@
+import { bodySwapWithVoiceCostUsd, faceSwapWithVoiceCostUsd } from "../credits";
+
 export type VideoCostInput = {
   user_id: string | null;
   provider: string | null;
@@ -45,8 +47,6 @@ export type InternalCostProvider = {
 
 // US$ 0.12/s. Keep this equal to BODY_SWAP_USD_PER_SECOND in src/lib/credits.ts.
 const BODY_SWAP_USD_PER_SECOND = 0.12;
-// Face swap US$ 0.01/s plus optional elevenlabs/voice-changer US$ 0.004/s.
-const FACE_AND_VOICE_USD_PER_SECOND = 0.014;
 // Keep these equal to PRODUCT_AD_COMPOSITE_USD and TALKING_PHOTO_USD_PER_SECOND in src/lib/credits.ts.
 const PRODUCT_AD_IMAGE_USD = 0.126;
 const PRODUCT_AD_USD_PER_SECOND = 0.05;
@@ -55,8 +55,9 @@ const VIDEO_TRANSLATE_USD_PER_SECOND = 0.025;
 
 const LABELS: Record<string, string> = {
   wavespeed:
-    "Face Swap (WaveSpeedAI · US$ 0.01/s · 1 cr/s; optional Voice Changer elevenlabs/voice-changer US$ 0.004/s, total US$ 0.014/s, ceil(duration × 1.4) cr, max 5 min)",
-  body_swap: "Body Swap (Pruna P-Video-2-Pro Replace, 1080p · US$ 0.12/s · 12 créditos/s)",
+    "Face Swap (WaveSpeedAI · US$ 0.01/s · 1 cr/s; optional Voice Changer elevenlabs/voice-changer US$ 0.004/s + LatentSync US$ 0.01/s, min 3s, total US$ 0.024/s, max 5 min)",
+  body_swap:
+    "Body Swap (Pruna P-Video-2-Pro Replace, 1080p · US$ 0.12/s · 12 créditos/s; optional Voice Changer US$ 0.004/s + LatentSync US$ 0.01/s, min 3s, total US$ 0.134/s)",
   product_ad: "Product Ad (google/nano-banana-pro/edit · US$ 0.126/imagem + HeyGen Avatar 6 Turbo 1080p · US$ 0.05/s · 13 créditos fixos + 5 créditos/s)",
   video_translate: "Video Translator (HeyGen Video Translate v3 precision, lip-sync, 187 idiomas · US$ 0.025/s · 2,5 créditos/s)",
   heygen: "Talking Photo (HeyGen · US$ 0.05/s · 5 cr/s)",
@@ -152,13 +153,20 @@ export function resolveVideoCost(row: VideoCostInput): { provider: string; secon
     };
   }
 
-  // Pruna P-Video-2-Pro Replace at 1080p bills US$ 0.12/s. A saved estimate
-  // (credits × US$ 0.01) wins; otherwise duration does. Never the Face Swap US$ 0.01/s rate.
+  // Pruna P-Video-2-Pro Replace at 1080p bills US$ 0.12/s. A saved estimate wins.
+  // With voice, the unsaved fallback is body + voice changer + LatentSync (min 3s).
+  // Never the Face Swap US$ 0.01/s rate.
   if (provider === "body_swap" && (stored !== null || hasDuration)) {
+    const costUsd =
+      stored !== null
+        ? stored
+        : row.voice_swap_enabled === true
+          ? bodySwapWithVoiceCostUsd(duration)
+          : duration * BODY_SWAP_USD_PER_SECOND;
     return {
       provider,
       seconds: hasDuration ? duration : 0,
-      costUsd: stored !== null ? stored : duration * BODY_SWAP_USD_PER_SECOND,
+      costUsd,
     };
   }
 
@@ -173,14 +181,21 @@ export function resolveVideoCost(row: VideoCostInput): { provider: string; secon
   if (stored !== null) {
     return { provider, seconds: hasDuration ? duration : 0, costUsd: stored };
   }
+  // Duration knows the real voice + LatentSync price, including the 3s minimum.
+  // Credits × US$ 0.01 can be a cent above that after the 0.4 credit/s rounding.
+  if (wavespeed && row.voice_swap_enabled === true && hasDuration) {
+    return { provider, seconds: duration, costUsd: faceSwapWithVoiceCostUsd(duration) };
+  }
   // 1 credit = US$ 0.01. Use it when the real cost was not stored on the row.
   if (credits > 0) {
     return { provider, seconds: hasDuration ? duration : 0, costUsd: credits * 0.01 };
   }
   if (wavespeed) {
     const seconds = hasDuration ? duration : 30;
-    const rate = row.voice_swap_enabled === true ? FACE_AND_VOICE_USD_PER_SECOND : 0.01;
-    return { provider, seconds, costUsd: seconds * rate };
+    if (row.voice_swap_enabled === true) {
+      return { provider, seconds, costUsd: faceSwapWithVoiceCostUsd(seconds) };
+    }
+    return { provider, seconds, costUsd: seconds * 0.01 };
   }
   if (heygen) {
     return { provider, seconds: 10, costUsd: 0.5 };

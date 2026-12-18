@@ -96,24 +96,24 @@ test("POST /api/face-swap keeps face-only billing and prices optional voice swap
   res = await POST(post({ voice_swap_enabled: true, target_voice_id: "Alicia", duration_seconds: 10 }));
   assert.equal(res.status, 200);
   const json = await res.json();
-  assert.equal(json.credits_charged, 14);
-  assert.equal(deducted(calls), 14);
+  assert.equal(json.credits_charged, 24);
+  assert.equal(deducted(calls), 24);
   assert.equal(inserted(calls).voice_swap_enabled, true);
   assert.equal(inserted(calls).target_voice_id, "Alicia");
   assert.equal(inserted(calls).pipeline_stage, "face_swapping");
-  assert.equal(inserted(calls).credits_charged, 14);
-  assert.equal(inserted(calls).estimated_cost_usd, 0.14);
+  assert.equal(inserted(calls).credits_charged, 24);
+  assert.equal(inserted(calls).estimated_cost_usd, 0.24);
   assert.equal(Object.keys(calls.find((call) => call.url.includes("video-face-swap"))?.body).sort().join(), "face_image,video");
 
   calls = installFetch("ok");
   res = await POST(post({ voice_swap_enabled: true, target_voice_id: "Sarah", duration_seconds: 30 }));
-  assert.equal(deducted(calls), 42);
-  assert.equal(inserted(calls).estimated_cost_usd, 0.42);
+  assert.equal(deducted(calls), 72);
+  assert.equal(inserted(calls).estimated_cost_usd, 0.72);
 
   calls = installFetch("ok");
   res = await POST(post({ voice_swap_enabled: true, target_voice_id: "Sarah", duration_seconds: 60 }));
-  assert.equal(deducted(calls), 84);
-  assert.equal(inserted(calls).estimated_cost_usd, 0.84);
+  assert.equal(deducted(calls), 144);
+  assert.equal(inserted(calls).estimated_cost_usd, 1.44);
 
   calls = installFetch("ok");
   res = await POST(post({ voice_swap_enabled: true, target_voice_id: "Sarah", duration_seconds: 301 }));
@@ -132,13 +132,13 @@ test("POST /api/face-swap keeps face-only billing and prices optional voice swap
   assert.equal(res.status, 402);
   const denied = await res.json();
   assert.equal(denied.error, "insufficient_credits");
-  assert.equal(denied.credits_required, 14);
+  assert.equal(denied.credits_required, 24);
   assert.equal(calls.some((call) => call.url.includes("video-face-swap")), false);
 
   calls = installFetch("insert-fail");
   res = await POST(post({ voice_swap_enabled: true, target_voice_id: "Alicia", duration_seconds: 10 }));
   assert.equal(res.status, 500);
-  assert.deepEqual(refunded(calls), [14]);
+  assert.deepEqual(refunded(calls), [24]);
 
   calls = installFetch("insert-fail");
   res = await POST(post({ duration_seconds: 10 }));

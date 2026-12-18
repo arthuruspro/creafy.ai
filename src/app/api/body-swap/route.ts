@@ -3,13 +3,17 @@ import { deductCredits, failVideoAndRefundCredits, refundCredits } from "../../.
 import {
   bodySwapCredits,
   bodySwapDurationError,
+  bodySwapWithVoiceCostUsd,
+  bodySwapWithVoiceCredits,
   creditsToUsd,
   insufficientCreditsPayload,
 } from "../../../lib/credits";
+import { isVoiceChangerVoiceId } from "../../../lib/voice-changer-voices";
 
 /*
   Body Swap — troca o personagem de um vídeo via WaveSpeedAI
   pruna-ai/p-video-2-pro/replace (1080p, US$ 0.12/s).
+  Voice Changer + LatentSync são opcionais. Sem eles, o fluxo não muda.
 
   POST /api/body-swap
   Authorization: Bearer <supabase_jwt>
@@ -17,16 +21,21 @@ import {
     source_video_path,
     character_image_path,   // face_image_path também é aceito
     duration_seconds,       // 1..120
-    prompt?                 // omitido quando vazio
+    prompt?,                // omitido quando vazio
+    voice_swap_enabled?,    // true liga voice changer + lip sync
+    target_voice_id?        // nome da voz, um dos 41 presets
   }
 
   Fluxo (igual ao face-swap):
   1. Valida auth
   2. Garante que os paths ficam na pasta do próprio usuário
-  3. Aceita 1s..120s. O upload (upload-url) limita o vídeo a 100 MB.
-  4. Checa assinatura e debita 12 créditos por segundo (arredondado para cima) antes da WaveSpeed
-  5. Gera URLs de leitura de 1h e chama o replace uma vez
-  6. Se a WaveSpeed ou o insert falhar, devolve os créditos. Senão grava videos.credits_charged
+  3. Aceita 1s..120s, com ou sem voz. O upload (upload-url) limita o vídeo a 100 MB.
+  4. Com voz, target_voice_id tem que ser um dos 41 presets.
+  5. Checa assinatura e debita antes da WaveSpeed.
+     Sem voz: 12 créditos/s. Com voz: 12 créditos/s + ceil(segundos × 0,4) + max(3, segundos).
+  6. Gera URLs de leitura de 1h e chama o replace uma vez (o mesmo body de sempre).
+  7. Se a WaveSpeed ou o insert falhar, devolve os créditos. Senão grava videos.credits_charged.
+     Com voz, pipeline_stage começa em body_swapping. video-status segue com o voice changer e o LatentSync.
 
   public.videos.type é text sem CHECK constraint; 'body_swap' cabe sem migration.
 
@@ -214,9 +223,23 @@ export async function POST(req: NextRequest) {
       return jsonResponse({ error: "Invalid file path" }, 403);
     }
 
+    const voiceSwapFlag = body?.voice_swap_enabled;
+    if (voiceSwapFlag !== undefined && voiceSwapFlag !== null && typeof voiceSwapFlag !== "boolean") {
+      return jsonResponse({ error: "voice_swap_enabled must be a boolean" }, 400);
+    }
+    const voiceSwapEnabled = voiceSwapFlag === true;
+
     const durationError = bodySwapDurationError(durationSeconds);
     if (durationError) {
       return jsonResponse({ error: durationError }, 400);
+    }
+
+    let targetVoiceId = "";
+    if (voiceSwapEnabled) {
+      targetVoiceId = typeof body?.target_voice_id === "string" ? body.target_voice_id.trim() : "";
+      if (!isVoiceChangerVoiceId(targetVoiceId)) {
+        return jsonResponse({ error: "target_voice_id is not a supported voice" }, 400);
+      }
     }
 
     const profileRes = await supabaseFetch(
@@ -249,7 +272,12 @@ export async function POST(req: NextRequest) {
       return jsonResponse({ error: "Could not read uploaded files" }, 500);
     }
 
-    const creditsRequired = bodySwapCredits(durationSeconds);
+    const creditsRequired = voiceSwapEnabled
+      ? bodySwapWithVoiceCredits(durationSeconds)
+      : bodySwapCredits(durationSeconds);
+    const estimatedCostUsd = voiceSwapEnabled
+      ? bodySwapWithVoiceCostUsd(durationSeconds)
+      : creditsToUsd(creditsRequired);
     const deducted = await deductCredits(supabaseFetch, userId, creditsRequired);
     if (!deducted) return jsonResponse({ error: "Server error" }, 500);
     if (!deducted.success) {
@@ -301,15 +329,16 @@ export async function POST(req: NextRequest) {
         script: "",
         type: "body_swap",
         provider: "wavespeed",
-        pipeline_stage: "body_swap",
+        pipeline_stage: voiceSwapEnabled ? "body_swapping" : "body_swap",
         status: "processing",
         provider_job_id: providerJobId,
         source_video_path: sourceVideoPath,
         face_image_path: characterImagePath,
         duration_seconds: Math.ceil(durationSeconds),
+        ...(voiceSwapEnabled ? { voice_swap_enabled: true, target_voice_id: targetVoiceId } : {}),
         credits_charged: creditsRequired,
         credits_refunded: false,
-        estimated_cost_usd: creditsToUsd(creditsRequired),
+        estimated_cost_usd: estimatedCostUsd,
       }),
     });
 

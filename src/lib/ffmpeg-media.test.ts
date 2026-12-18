@@ -42,6 +42,22 @@ test("ffmpeg-static binary runs and can extract plus mux without re-encoding vid
     assert.match(info, /Video: h264/);
     assert.match(info, /Audio: aac/);
     assert.ok((await stat(output)).size > 0);
+
+    const silent = path.join(dir, "silent.mp4");
+    await runFfmpeg([
+      "-y",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=black:s=64x64:d=1",
+      "-c:v",
+      "libx264",
+      "-pix_fmt",
+      "yuv420p",
+      "-an",
+      silent,
+    ]);
+    await assert.rejects(() => extractAudioMp3(silent, path.join(dir, "missing.mp3")), /Source video has no audio/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

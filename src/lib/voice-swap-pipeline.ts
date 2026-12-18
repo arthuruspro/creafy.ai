@@ -2,14 +2,19 @@ import { failVideoAndRefundCredits, type SupabaseRequest } from "./credit-ledger
 import { isVoiceChangerVoiceId } from "./voice-changer-voices";
 
 /*
-  Face swap with optional voice changer, advanced by GET /api/video-status.
+  Optional voice swap for face swap and body swap, advanced by GET /api/video-status.
 
-  face_swapping -> (claim) extracting_audio -> voice_swapping
-  voice_swapping -> (claim) muxing -> completed
+  face_swapping | body_swapping -> (claim) extracting_audio -> voice_swapping
+  voice_swapping -> (claim) submitting_lip_sync -> lip_syncing
+  lip_syncing -> (claim) completed
+
+  Voice changer is WaveSpeed elevenlabs/voice-changer. Lip sync is
+  wavespeed-ai/latentsync. Its output already contains the new voice, so nothing
+  is muxed back onto the swapped video.
 
   The claim is a conditional update on pipeline_stage so two polls cannot both
-  submit the voice changer or both mux. A thrown error marks the video failed
-  and refunds credits_charged once.
+  submit the voice changer or both submit LatentSync. A thrown error marks the
+  video failed and refunds credits_charged once.
 */
 
 const FAILURE_STATUSES = new Set(["failed", "cancelled", "canceled", "timeout", "deleted"]);
@@ -29,13 +34,13 @@ export type VoiceSwapDeps = {
   extractAudio: (sourceUrl: string, destPath: string) => Promise<void>;
   uploadObject: (localPath: string, objectPath: string, contentType: string) => Promise<string>;
   submitVoiceChanger: (audioUrl: string, voiceId: string) => Promise<{ ok: boolean; jobId: string }>;
-  download: (url: string, destPath: string) => Promise<void>;
-  mux: (videoPath: string, audioPath: string, outPath: string) => Promise<void>;
+  submitLipSync: (videoUrl: string, audioUrl: string) => Promise<{ ok: boolean; jobId: string }>;
   tmpPath: (name: string) => string;
   cleanup: (paths: string[]) => Promise<void>;
 };
 
 export type VoiceSwapVideo = {
+  type?: string | null;
   provider_job_id?: string | null;
   pipeline_stage?: string | null;
   source_video_path?: string | null;
@@ -68,6 +73,19 @@ function safeId(videoId: string): string {
 
 function ownedStoragePrefix(userId: string): boolean {
   return Boolean(userId) && !userId.includes("/") && !userId.includes("..") && !userId.includes("\\");
+}
+
+function swapStage(video: VoiceSwapVideo): { stage: string; product: string } {
+  if (video.pipeline_stage === "body_swapping" || video.type === "body_swap") {
+    return { stage: "body_swapping", product: "Body swap" };
+  }
+  return { stage: "face_swapping", product: "Face swap" };
+}
+
+function failureMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  if (message === "Source video has no audio") return message;
+  return "Voice swap failed";
 }
 
 async function claimStage(
@@ -119,27 +137,28 @@ async function failAndRefund(
   return { statusCode: 200, body: { status: "failed", error_message: message.slice(0, 1000) } };
 }
 
-async function advanceFaceStage(
+async function advanceSwapStage(
   videoId: string,
   video: VoiceSwapVideo,
   deps: VoiceSwapDeps,
 ): Promise<VoiceSwapAdvanceResult> {
+  const { stage, product } = swapStage(video);
   const jobId = video.provider_job_id || "";
-  const job = await deps.pollJob(jobId, "Face swap");
-  if (!job.ok) return processing("face_swapping");
+  const job = await deps.pollJob(jobId, product);
+  if (!job.ok) return processing(stage);
 
   if (FAILURE_STATUSES.has(job.status)) {
-    return failAndRefund(deps, videoId, job.errorMessage || `Face swap ${job.status}`, "face_swapping");
+    return failAndRefund(deps, videoId, job.errorMessage || `${product} ${job.status}`, stage);
   }
-  if (!SUCCESS_STATUSES.has(job.status)) return processing("face_swapping");
+  if (!SUCCESS_STATUSES.has(job.status)) return processing(stage);
   if (!job.outputUrl || !isHttps(job.outputUrl)) {
-    return failAndRefund(deps, videoId, "Face swap completed without an output URL", "face_swapping");
+    return failAndRefund(deps, videoId, `${product} completed without an output URL`, stage);
   }
 
-  const claimed = await claimStage(deps.supabaseFetch, videoId, "face_swapping", "extracting_audio", {
+  const claimed = await claimStage(deps.supabaseFetch, videoId, stage, "extracting_audio", {
     face_swapped_video_url: job.outputUrl,
   });
-  if (!claimed) return processing("face_swapping");
+  if (!claimed) return processing(stage);
 
   const tmpFiles: string[] = [];
   try {
@@ -172,7 +191,7 @@ async function advanceFaceStage(
     return processing("voice_swapping");
   } catch (error) {
     console.error("voice swap extract failed:", error instanceof Error ? error.message : "error");
-    return failAndRefund(deps, videoId, "Voice swap failed", "extracting_audio");
+    return failAndRefund(deps, videoId, failureMessage(error), "extracting_audio");
   } finally {
     await deps.cleanup(tmpFiles);
   }
@@ -197,42 +216,51 @@ async function advanceVoiceStage(
     return failAndRefund(deps, videoId, "Voice changer completed without an output URL", "voice_swapping");
   }
 
-  const claimed = await claimStage(deps.supabaseFetch, videoId, "voice_swapping", "muxing", {});
+  const claimed = await claimStage(deps.supabaseFetch, videoId, "voice_swapping", "submitting_lip_sync", {});
   if (!claimed) return processing("voice_swapping");
 
-  const tmpFiles: string[] = [];
   try {
-    const userId = typeof video.user_id === "string" ? video.user_id : "";
-    if (!ownedStoragePrefix(userId)) throw new Error("Voice swap is missing the user");
-
-    const id = safeId(videoId);
-    const videoPath = deps.tmpPath(`creafy-${id}-video.mp4`);
-    const audioPath = deps.tmpPath(`creafy-${id}-voice.mp3`);
-    const outPath = deps.tmpPath(`creafy-${id}-mux.mp4`);
-    tmpFiles.push(videoPath, audioPath, outPath);
-
-    await deps.download(swapped, videoPath);
-    await deps.download(job.outputUrl, audioPath);
-    await deps.mux(videoPath, audioPath, outPath);
-
-    const finalUrl = await deps.uploadObject(outPath, `${userId}/face-voice-${id}.mp4`, "video/mp4");
-    if (!isHttps(finalUrl)) throw new Error("Final video URL is not https");
+    const submitted = await deps.submitLipSync(swapped, job.outputUrl);
+    if (!submitted.ok || !submitted.jobId) throw new Error("Lip sync submit failed");
 
     const saved = await patchVideo(deps.supabaseFetch, videoId, {
-      video_url: finalUrl,
-      status: "completed",
-      pipeline_stage: "completed",
-      completed_at: new Date().toISOString(),
+      provider_job_id: submitted.jobId,
+      pipeline_stage: "lip_syncing",
     });
-    if (!saved) throw new Error("Could not save final video");
+    if (!saved) throw new Error("Could not save lip sync job");
 
-    return { statusCode: 200, body: { status: "completed", video_url: finalUrl } };
+    return processing("lip_syncing");
   } catch (error) {
-    console.error("voice swap mux failed:", error instanceof Error ? error.message : "error");
-    return failAndRefund(deps, videoId, "Voice swap failed", "muxing");
-  } finally {
-    await deps.cleanup(tmpFiles);
+    console.error("lip sync submit failed:", error instanceof Error ? error.message : "error");
+    return failAndRefund(deps, videoId, "Lip sync failed", "submitting_lip_sync");
   }
+}
+
+async function advanceLipSyncStage(
+  videoId: string,
+  video: VoiceSwapVideo,
+  deps: VoiceSwapDeps,
+): Promise<VoiceSwapAdvanceResult> {
+  const jobId = video.provider_job_id || "";
+  const job = await deps.pollJob(jobId, "Lip sync");
+  if (!job.ok) return processing("lip_syncing");
+
+  if (FAILURE_STATUSES.has(job.status)) {
+    return failAndRefund(deps, videoId, job.errorMessage || `Lip sync ${job.status}`, "lip_syncing");
+  }
+  if (!SUCCESS_STATUSES.has(job.status)) return processing("lip_syncing");
+  if (!job.outputUrl || !isHttps(job.outputUrl)) {
+    return failAndRefund(deps, videoId, "Lip sync completed without an output URL", "lip_syncing");
+  }
+
+  const claimed = await claimStage(deps.supabaseFetch, videoId, "lip_syncing", "completed", {
+    video_url: job.outputUrl,
+    status: "completed",
+    completed_at: new Date().toISOString(),
+  });
+  if (!claimed) return processing("lip_syncing");
+
+  return { statusCode: 200, body: { status: "completed", video_url: job.outputUrl } };
 }
 
 export async function advanceVoiceSwap(
@@ -240,10 +268,16 @@ export async function advanceVoiceSwap(
   video: VoiceSwapVideo,
   deps: VoiceSwapDeps,
 ): Promise<VoiceSwapAdvanceResult> {
-  const stage = typeof video.pipeline_stage === "string" && video.pipeline_stage ? video.pipeline_stage : "face_swapping";
-  if (stage === "extracting_audio" || stage === "muxing") return processing(stage);
+  const stage =
+    typeof video.pipeline_stage === "string" && video.pipeline_stage
+      ? video.pipeline_stage
+      : swapStage(video).stage;
+  // extracting_audio and submitting_lip_sync are the in-flight claims. A second
+  // poll must not extract again or submit LatentSync again.
+  if (stage === "extracting_audio" || stage === "submitting_lip_sync") return processing(stage);
   if (!video.provider_job_id) return processing(stage);
+  if (stage === "lip_syncing") return advanceLipSyncStage(videoId, video, deps);
   if (stage === "voice_swapping") return advanceVoiceStage(videoId, video, deps);
-  if (stage === "face_swapping") return advanceFaceStage(videoId, video, deps);
+  if (stage === "face_swapping" || stage === "body_swapping") return advanceSwapStage(videoId, video, deps);
   return processing(stage);
 }
