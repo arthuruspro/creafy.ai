@@ -427,4 +427,22 @@ describe("POST /api/stripe-webhook", { concurrency: 1 }, () => {
     assert.equal((profilePatches(installed.calls)[0]?.body as { cancel_at_period_end: boolean }).cancel_at_period_end, true);
     assert.equal(touchesVideos(installed.calls), false);
   });
+
+  test("a pause_collection update does not delete videos or stored files", async () => {
+    const installed = installVideos();
+    const resumesAt = 1_700_000_000 + 8 * 7 * 24 * 60 * 60;
+    const res = await POST(signed(subscriptionEvent("customer.subscription.updated", {
+      status: "active",
+      cancel_at_period_end: false,
+      pause_collection: { behavior: "void", resumes_at: resumesAt },
+    }, {
+      pause_collection: null,
+    })));
+    assert.equal(res.status, 200);
+    const patch = profilePatches(installed.calls)[0]?.body as { subscription_status: string; cancel_at_period_end: boolean };
+    assert.equal(patch.subscription_status, "active");
+    assert.equal(patch.cancel_at_period_end, false);
+    assert.equal(touchesVideos(installed.calls), false);
+    assert.equal(storageDelete(installed.calls).length, 0);
+  });
 });
