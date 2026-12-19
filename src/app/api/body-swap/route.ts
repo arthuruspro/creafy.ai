@@ -1,19 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { deductCredits, failVideoAndRefundCredits, refundCredits } from "../../../lib/credit-ledger";
 import {
+  bodySwapCostUsd,
   bodySwapCredits,
   bodySwapDurationError,
   bodySwapWithVoiceCostUsd,
   bodySwapWithVoiceCredits,
-  creditsToUsd,
   insufficientCreditsPayload,
 } from "../../../lib/credits";
 import { isVoiceChangerVoiceId } from "../../../lib/voice-changer-voices";
 
 /*
   Body Swap — troca o personagem de um vídeo via WaveSpeedAI
-  pruna-ai/p-video-2-pro/replace (1080p, US$ 0.12/s).
-  Voice Changer + LatentSync são opcionais. Sem eles, o fluxo não muda.
+  wavespeed-ai/flash-swap (720p, US$ 0.04/s, mínimo 3s cobrados).
+  Créditos do usuário continuam 12/s. Voice Changer + LatentSync são opcionais.
 
   POST /api/body-swap
   Authorization: Bearer <supabase_jwt>
@@ -21,7 +21,6 @@ import { isVoiceChangerVoiceId } from "../../../lib/voice-changer-voices";
     source_video_path,
     character_image_path,   // face_image_path também é aceito
     duration_seconds,       // 1..120
-    prompt?,                // omitido quando vazio
     voice_swap_enabled?,    // true liga voice changer + lip sync
     target_voice_id?        // nome da voz, um dos 41 presets
   }
@@ -33,7 +32,8 @@ import { isVoiceChangerVoiceId } from "../../../lib/voice-changer-voices";
   4. Com voz, target_voice_id tem que ser um dos 41 presets.
   5. Checa assinatura e debita antes da WaveSpeed.
      Sem voz: 12 créditos/s. Com voz: 12 créditos/s + ceil(segundos × 0,4) + max(3, segundos).
-  6. Gera URLs de leitura de 1h e chama o replace uma vez (o mesmo body de sempre).
+  6. Gera URLs de leitura de 1h e chama o flash-swap uma vez
+     com { video, image, resolution: "720p" }. O resultado segue o polling v3 de sempre.
   7. Se a WaveSpeed ou o insert falhar, devolve os créditos. Senão grava videos.credits_charged.
      Com voz, pipeline_stage começa em body_swapping. video-status segue com o voice changer e o LatentSync.
 
@@ -48,8 +48,7 @@ const SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim(
 
 const BUCKET = "creafy-uploads";
 const SIGNED_READ_TTL_SECONDS = 3600;
-const WAVESPEED_BODY_SWAP_URL = "https://api.wavespeed.ai/api/v3/pruna-ai/p-video-2-pro/replace";
-const MAX_PROMPT_CHARS = 2000;
+const WAVESPEED_BODY_SWAP_URL = "https://api.wavespeed.ai/api/v3/wavespeed-ai/flash-swap";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "https://app.creafy.ai",
@@ -141,16 +140,6 @@ function readCharacterImagePath(body: any): unknown {
   return body?.face_image_path;
 }
 
-function readPrompt(body: any): { prompt?: string; error?: string } {
-  const value = body?.prompt;
-  if (value === undefined || value === null || value === "") return {};
-  if (typeof value !== "string") return { error: "prompt must be a string" };
-  const prompt = value.trim();
-  if (!prompt) return {};
-  if (prompt.length > MAX_PROMPT_CHARS) return { error: "prompt is too long" };
-  return { prompt };
-}
-
 export async function POST(req: NextRequest) {
   let chargedUserId: string | null = null;
   let chargedAmount = 0;
@@ -202,7 +191,6 @@ export async function POST(req: NextRequest) {
     const sourceVideoPath = body?.source_video_path;
     const characterImagePath = readCharacterImagePath(body);
     const durationSeconds = body?.duration_seconds;
-    const promptResult = readPrompt(body);
 
     if (
       typeof sourceVideoPath !== "string" ||
@@ -214,9 +202,6 @@ export async function POST(req: NextRequest) {
         { error: "source_video_path and character_image_path are required" },
         400,
       );
-    }
-    if (promptResult.error) {
-      return jsonResponse({ error: promptResult.error }, 400);
     }
 
     if (!isOwnedPath(userId, sourceVideoPath) || !isOwnedPath(userId, characterImagePath)) {
@@ -277,7 +262,7 @@ export async function POST(req: NextRequest) {
       : bodySwapCredits(durationSeconds);
     const estimatedCostUsd = voiceSwapEnabled
       ? bodySwapWithVoiceCostUsd(durationSeconds)
-      : creditsToUsd(creditsRequired);
+      : bodySwapCostUsd(durationSeconds);
     const deducted = await deductCredits(supabaseFetch, userId, creditsRequired);
     if (!deducted) return jsonResponse({ error: "Server error" }, 500);
     if (!deducted.success) {
@@ -289,14 +274,11 @@ export async function POST(req: NextRequest) {
     chargedUserId = userId;
     chargedAmount = creditsRequired;
 
-    const wavespeedBody: Record<string, unknown> = {
+    const wavespeedBody = {
       video: signedVideoUrl,
-      images: [signedImageUrl],
-      resolution: "1080p",
-      save_audio: true,
-      ignore_audio: false,
+      image: signedImageUrl,
+      resolution: "720p",
     };
-    if (promptResult.prompt) wavespeedBody.prompt = promptResult.prompt;
 
     const wavespeedRes = await fetch(WAVESPEED_BODY_SWAP_URL, {
       method: "POST",
