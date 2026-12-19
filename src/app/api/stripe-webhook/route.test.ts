@@ -82,6 +82,74 @@ function profilePatches(calls: FetchCall[]) {
   return calls.filter((call) => call.method === "PATCH" && call.url.includes("/profiles"));
 }
 
+const USER = "11111111-1111-4111-8111-111111111111";
+const OTHER = "22222222-2222-4222-8222-222222222222";
+
+function touchesVideos(calls: FetchCall[]) {
+  return calls.some((call) => call.url.includes("/rest/v1/videos") || call.url.includes("/storage/v1/"));
+}
+
+function storageDelete(calls: FetchCall[]) {
+  const call = calls.find((item) => item.method === "DELETE" && item.url.includes(`/storage/v1/object/creafy-uploads`));
+  const prefixes = (call?.body as { prefixes?: string[] } | undefined)?.prefixes;
+  return prefixes || [];
+}
+
+function subscriptionEvent(
+  type: string,
+  object: Record<string, unknown>,
+  previous?: Record<string, unknown>,
+) {
+  return {
+    id: `evt_${type}`,
+    type,
+    data: {
+      object: { id: "sub_1", customer: "cus_1", ...object },
+      ...(previous ? { previous_attributes: previous } : {}),
+    },
+  };
+}
+
+function installVideos() {
+  const installed = installFetch((call: FetchCall) => {
+    if (call.url.includes("/rest/v1/profiles") && call.method === "GET") {
+      return { body: [{ ...profile(), id: USER }] };
+    }
+    if (call.url.includes("/rest/v1/profiles") && call.method === "PATCH") return { body: {} };
+    if (call.url.includes("/rest/v1/videos") && call.method === "GET") {
+      return {
+        body: [{
+          source_video_path: `${USER}/video-a.mp4`,
+          face_image_path: `${USER}/face_image-a.jpg`,
+          swapped_audio_path: `${USER}/../admin-swaps/secret.mp4`,
+          video_url: "https://files.heygen.ai/out.mp4",
+          thumbnail_url: `https://example.supabase.co/storage/v1/object/sign/creafy-uploads/${OTHER}/thumb.png?token=abc`,
+          face_swapped_video_url: `https://example.supabase.co/storage/v1/object/sign/creafy-uploads/${encodeURIComponent(USER)}/voice-swap-1.mp3?token=abc`,
+        }],
+      };
+    }
+    if (call.url.includes("/rest/v1/videos") && call.method === "DELETE") return { body: {} };
+    if (call.url.includes("/storage/v1/object/list/creafy-uploads")) {
+      const prefix = (call.body as { prefix?: string }).prefix;
+      if (prefix === USER) {
+        return {
+          body: [
+            { name: "video-a.mp4", id: "obj-1" },
+            { name: "product_image-b.png", id: "obj-2" },
+            { name: "nested", id: null },
+          ],
+        };
+      }
+      if (prefix === `${USER}/nested`) return { body: [{ name: "clip.mp4", id: "obj-3" }] };
+      return { status: 500, body: { error: "unexpected prefix" } };
+    }
+    if (call.method === "DELETE" && call.url.includes("/storage/v1/object/creafy-uploads")) return { body: [] };
+    return { status: 500, body: { error: "unexpected" } };
+  });
+  restore = installed.restore;
+  return installed;
+}
+
 describe("POST /api/stripe-webhook", { concurrency: 1 }, () => {
   test("a new annual checkout purchases at the charged amount and stores Pro", async () => {
     const installed = install(PRO_ANNUAL_PRICE_ID);
@@ -215,5 +283,148 @@ describe("POST /api/stripe-webhook", { concurrency: 1 }, () => {
     assert.equal(patch.credits_used, 400);
     assert.equal(patch.videos_limit, 60);
     assert.equal(purchaseEvents(installed.calls).length, 0);
+    assert.equal(touchesVideos(installed.calls), false);
+  });
+
+  test("a customer confirming cancel-at-period-end deletes videos and stored files", async () => {
+    const installed = installVideos();
+    const requestedAt = 1_700_000_000;
+    const periodEnd = requestedAt + 20 * 24 * 60 * 60;
+    const res = await POST(signed(subscriptionEvent("customer.subscription.updated", {
+      status: "active",
+      cancel_at_period_end: true,
+      cancel_at: periodEnd,
+      canceled_at: requestedAt,
+      cancellation_details: { reason: "cancellation_requested" },
+    }, {
+      cancel_at_period_end: false,
+      cancel_at: null,
+      canceled_at: null,
+    })));
+    assert.equal(res.status, 200);
+    const patch = profilePatches(installed.calls)[0]?.body as { subscription_status: string; cancel_at_period_end: boolean };
+    assert.equal(patch.subscription_status, "active");
+    assert.equal(patch.cancel_at_period_end, true);
+    const removed = storageDelete(installed.calls);
+    assert.deepEqual(removed.sort(), [
+      `${USER}/face_image-a.jpg`,
+      `${USER}/nested/clip.mp4`,
+      `${USER}/product_image-b.png`,
+      `${USER}/video-a.mp4`,
+      `${USER}/voice-swap-1.mp3`,
+    ]);
+    assert.equal(removed.some((path) => path.includes("admin-swaps") || path.includes("heygen") || path.startsWith(`${OTHER}/`)), false);
+    const rowDelete = installed.calls.find((call) => call.method === "DELETE" && call.url.includes("/rest/v1/videos"));
+    assert.equal(rowDelete?.url.includes(`user_id=eq.${encodeURIComponent(USER)}`), true);
+    const listed = installed.calls.filter((call) => call.url.includes("/storage/v1/object/list/"));
+    assert.deepEqual(listed.map((call) => (call.body as { prefix: string }).prefix), [USER, `${USER}/nested`]);
+    const patchAt = installed.calls.findIndex((call) => call.method === "PATCH" && call.url.includes("/profiles"));
+    const deleteAt = installed.calls.findIndex((call) => call.method === "DELETE" && call.url.includes("/storage/v1/object/"));
+    assert.ok(patchAt !== -1 && patchAt < deleteAt);
+  });
+
+  test("an immediate customer cancellation deletes videos and keeps the canceled billing update", async () => {
+    const installed = installVideos();
+    const now = 1_700_000_000;
+    const res = await POST(signed(subscriptionEvent("customer.subscription.deleted", {
+      status: "canceled",
+      cancel_at_period_end: false,
+      cancel_at: null,
+      canceled_at: now,
+      ended_at: now,
+      cancellation_details: { reason: "cancellation_requested" },
+    })));
+    assert.equal(res.status, 200);
+    const patch = profilePatches(installed.calls)[0]?.body as {
+      subscription_status: string;
+      cancel_at_period_end: boolean;
+      videos_limit: number;
+      credits_limit: number;
+    };
+    assert.equal(patch.subscription_status, "canceled");
+    assert.equal(patch.cancel_at_period_end, false);
+    assert.equal(patch.videos_limit, 0);
+    assert.equal(patch.credits_limit, 0);
+    assert.equal(storageDelete(installed.calls).length > 0, true);
+    assert.equal(installed.calls.some((call) => call.method === "DELETE" && call.url.includes("/rest/v1/videos")), true);
+  });
+
+  test("cancel_at_period_end from a payment failure does not delete videos", async () => {
+    const installed = install(PRO_MONTHLY_PRICE_ID);
+    const res = await POST(signed(subscriptionEvent("customer.subscription.updated", {
+      status: "active",
+      cancel_at_period_end: true,
+      cancellation_details: { reason: "payment_failed" },
+    }, {
+      cancel_at_period_end: false,
+    })));
+    assert.equal(res.status, 200);
+    assert.equal((profilePatches(installed.calls)[0]?.body as { cancel_at_period_end: boolean }).cancel_at_period_end, true);
+    assert.equal(touchesVideos(installed.calls), false);
+  });
+
+  test("a payment-failure cancellation does not delete videos", async () => {
+    const installed = install(PRO_MONTHLY_PRICE_ID);
+    const now = 1_700_000_000;
+    const res = await POST(signed(subscriptionEvent("customer.subscription.deleted", {
+      status: "canceled",
+      cancel_at_period_end: false,
+      canceled_at: now,
+      ended_at: now,
+      cancellation_details: { reason: "payment_failed" },
+    })));
+    assert.equal(res.status, 200);
+    const patch = profilePatches(installed.calls)[0]?.body as {
+      subscription_status: string;
+      videos_limit: number;
+      credits_limit: number;
+    };
+    assert.equal(patch.subscription_status, "canceled");
+    assert.equal(patch.videos_limit, 0);
+    assert.equal(patch.credits_limit, 0);
+    assert.equal(touchesVideos(installed.calls), false);
+  });
+
+  test("a cancellation without a customer request reason does not delete videos", async () => {
+    const installed = install(PRO_MONTHLY_PRICE_ID);
+    const res = await POST(signed(subscriptionEvent("customer.subscription.deleted", {
+      status: "canceled",
+      cancel_at_period_end: false,
+      cancellation_details: { reason: null },
+    })));
+    assert.equal(res.status, 200);
+    assert.equal((profilePatches(installed.calls)[0]?.body as { subscription_status: string }).subscription_status, "canceled");
+    assert.equal(touchesVideos(installed.calls), false);
+  });
+
+  test("the later end of a scheduled cancellation does not delete videos", async () => {
+    const installed = install(PRO_MONTHLY_PRICE_ID);
+    const requestedAt = 1_700_000_000;
+    const periodEnd = requestedAt + 20 * 24 * 60 * 60;
+    const res = await POST(signed(subscriptionEvent("customer.subscription.deleted", {
+      status: "canceled",
+      cancel_at_period_end: false,
+      cancel_at: periodEnd,
+      canceled_at: requestedAt,
+      ended_at: periodEnd,
+      cancellation_details: { reason: "cancellation_requested" },
+    })));
+    assert.equal(res.status, 200);
+    const patch = profilePatches(installed.calls)[0]?.body as { subscription_status: string; videos_limit: number };
+    assert.equal(patch.subscription_status, "canceled");
+    assert.equal(patch.videos_limit, 0);
+    assert.equal(touchesVideos(installed.calls), false);
+  });
+
+  test("cancel_at_period_end without a new customer confirmation does not delete videos", async () => {
+    const installed = install(PRO_MONTHLY_PRICE_ID);
+    const res = await POST(signed(subscriptionEvent("customer.subscription.updated", {
+      status: "active",
+      cancel_at_period_end: true,
+      cancellation_details: { reason: "cancellation_requested" },
+    })));
+    assert.equal(res.status, 200);
+    assert.equal((profilePatches(installed.calls)[0]?.body as { cancel_at_period_end: boolean }).cancel_at_period_end, true);
+    assert.equal(touchesVideos(installed.calls), false);
   });
 });
