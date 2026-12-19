@@ -198,7 +198,7 @@ const PRO_FEATURES = [
   "Up to 20 videos/month",
   "Create your own actor",
   "Face & body swap",
-  "Product Ad",
+  "AI UGC & Product Ads",
   "1000+ AI actors & voices",
   "Video Translator",
   "35+ languages available",
