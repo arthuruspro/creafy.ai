@@ -6,8 +6,10 @@
   Optional voice swap adds WaveSpeed elevenlabs/voice-changer (US$ 0.004/s)
   and LatentSync (wavespeed-ai/latentsync, US$ 0.01/s, whole seconds, minimum 3s).
   Face + voice + lip sync is US$ 0.024/s above 3 seconds, max 5 minutes.
-  Body Swap (WaveSpeedAI pruna-ai/p-video-2-pro/replace, 1080p) is 12 credits per second (US$ 0.12/s).
-  Body + voice + lip sync is US$ 0.134/s above 3 seconds. Lip sync is still at least 3 credits.
+  Body Swap (WaveSpeedAI wavespeed-ai/flash-swap, 720p) stays 12 credits per second.
+  Real API cost is US$ 0.04/s, duration rounded up, minimum 3 billed seconds (10s = US$ 0.40).
+  Body + voice + lip sync real cost is US$ 0.054/s above 3 seconds. Lip sync is still at least 3 credits.
+  Credits for voice stay Body Swap credits + ceil(seconds × 0.4) + max(3, seconds).
   Talking Photo (HeyGen Avatar 6 Turbo 1080p) is 5 credits per second (US$ 0.05/s).
   Talking Photo seconds are estimated at ~15 characters of script per second.
   Product Ad is one WaveSpeed google/nano-banana-pro/edit image (US$ 0.126 = 13 credits)
@@ -31,7 +33,9 @@ export const BODY_SWAP_CREDITS_PER_SECOND = 12;
 export const TALKING_PHOTO_CREDITS_PER_SECOND = 5;
 export const TALKING_PHOTO_CHARS_PER_SECOND = 15;
 export const TALKING_PHOTO_USD_PER_SECOND = TALKING_PHOTO_CREDITS_PER_SECOND * CREDIT_USD;
-export const BODY_SWAP_USD_PER_SECOND = BODY_SWAP_CREDITS_PER_SECOND * CREDIT_USD;
+// Flash Swap 720p is US$ 0.04/s. Credits stay 12/s, so this is no longer credits × US$ 0.01.
+export const BODY_SWAP_USD_PER_SECOND = 0.04;
+export const BODY_SWAP_MIN_BILLED_SECONDS = 3;
 export const BODY_AND_VOICE_USD_PER_SECOND = BODY_SWAP_USD_PER_SECOND + VOICE_CHANGER_USD_PER_SECOND + LIP_SYNC_USD_PER_SECOND;
 
 // google/nano-banana-pro/edit at 1k is US$ 0.126. 1 credit is US$ 0.01, so the image is 13 credits.
@@ -121,9 +125,18 @@ export function bodySwapDurationError(durationSeconds: unknown): string | null {
   return null;
 }
 
-// Official 1080p price is US$ 0.12/s. Duration is rounded up to a whole second, 1s minimum.
+// Credits stay 12 per rounded-up second, 1s minimum. The API bills at least 3 seconds.
 export function bodySwapCredits(durationSeconds: number): number {
   return Math.max(1, Math.ceil(durationSeconds)) * BODY_SWAP_CREDITS_PER_SECOND;
+}
+
+// Flash Swap 720p: US$ 0.04/s, input duration rounded up, minimum 3 billed seconds.
+export function bodySwapBilledSeconds(durationSeconds: number): number {
+  return Math.max(BODY_SWAP_MIN_BILLED_SECONDS, Math.ceil(durationSeconds));
+}
+
+export function bodySwapCostUsd(durationSeconds: number): number {
+  return Number((bodySwapBilledSeconds(durationSeconds) * BODY_SWAP_USD_PER_SECOND).toFixed(4));
 }
 
 // Body credits plus only the voice-changer and LatentSync portions. 10s = 120 + 4 + 10 = 134.
@@ -133,7 +146,13 @@ export function bodySwapWithVoiceCredits(durationSeconds: number): number {
 }
 
 export function bodySwapWithVoiceCostUsd(durationSeconds: number): number {
-  return voiceAndLipSyncCostUsd(BODY_SWAP_USD_PER_SECOND, durationSeconds);
+  const voiceSeconds = billedSeconds(durationSeconds);
+  const lipSeconds = lipSyncCredits(durationSeconds);
+  return Number((
+    bodySwapCostUsd(durationSeconds) +
+    voiceSeconds * VOICE_CHANGER_USD_PER_SECOND +
+    lipSeconds * LIP_SYNC_USD_PER_SECOND
+  ).toFixed(4));
 }
 
 export function talkingPhotoSecondsFromScript(script: string): number {

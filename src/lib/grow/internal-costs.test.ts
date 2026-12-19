@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BODY_SWAP_USD_PER_SECOND, productAdCostUsd, VIDEO_TRANSLATE_USD_PER_SECOND } from "../credits.ts";
+import { BODY_SWAP_USD_PER_SECOND, bodySwapCostUsd, productAdCostUsd, VIDEO_TRANSLATE_USD_PER_SECOND } from "../credits.ts";
 import { buildInternalCosts, providerLabel, resolveVideoCost } from "./internal-costs.ts";
 
 test("credits are tracked beside real API cost, and HeyGen duration bills at $0.05/s", () => {
@@ -45,7 +45,7 @@ test("credits are tracked beside real API cost, and HeyGen duration bills at $0.
   assert.equal(result.by_user[0].providers.heygen.credits_charged, 40);
 });
 
-test("body swap is tracked apart from face swap at US$ 0.12 per second", () => {
+test("body swap is tracked apart from face swap at US$ 0.04 per second", () => {
   const result = buildInternalCosts({
     videos: [
       {
@@ -81,7 +81,7 @@ test("body swap is tracked apart from face swap at US$ 0.12 per second", () => {
     until: "2026-12-18",
   });
 
-  assert.equal(BODY_SWAP_USD_PER_SECOND, 0.12);
+  assert.equal(BODY_SWAP_USD_PER_SECOND, 0.04);
   assert.equal(result.totals.credits_charged, 126);
   assert.equal(result.totals.total_cost_usd, 1.26);
   const bodySwap = result.by_provider.find((row) => row.provider === "body_swap");
@@ -91,7 +91,7 @@ test("body swap is tracked apart from face swap at US$ 0.12 per second", () => {
   assert.equal(bodySwap?.cost_usd, 0.96);
   assert.equal(
     bodySwap?.label,
-    "Body Swap (Pruna P-Video-2-Pro Replace, 1080p · US$ 0.12/s · 12 créditos/s; optional Voice Changer US$ 0.004/s + LatentSync US$ 0.01/s, min 3s, total US$ 0.134/s)",
+    "Body Swap (wavespeed-ai/flash-swap, 720p · US$ 0.04/s, min 3s · 12 créditos/s; optional Voice Changer US$ 0.004/s + LatentSync US$ 0.01/s, min 3s, total US$ 0.054/s)",
   );
   assert.equal(result.by_provider.find((row) => row.provider === "wavespeed")?.credits_charged, 10);
   assert.equal(result.by_provider.find((row) => row.provider === "wavespeed")?.cost_usd, 0.1);
@@ -109,7 +109,7 @@ test("body swap is tracked apart from face swap at US$ 0.12 per second", () => {
       estimated_cost_usd: null,
       credits_charged: 0,
     }),
-    { provider: "body_swap", seconds: 8, costUsd: 8 * BODY_SWAP_USD_PER_SECOND },
+    { provider: "body_swap", seconds: 8, costUsd: bodySwapCostUsd(8) },
   );
 
   assert.deepEqual(
@@ -121,11 +121,11 @@ test("body swap is tracked apart from face swap at US$ 0.12 per second", () => {
       estimated_cost_usd: null,
       credits_charged: 96,
     }),
-    { provider: "body_swap", seconds: 0, costUsd: 0.96 },
+    { provider: "body_swap", seconds: 0, costUsd: bodySwapCostUsd(8) },
   );
 });
 
-test("optional voice plus LatentSync is US$ 0.024/s on face swap and US$ 0.134/s on body swap", () => {
+test("optional voice plus LatentSync is US$ 0.024/s on face swap and US$ 0.054/s on body swap", () => {
   assert.equal(
     providerLabel("wavespeed"),
     "Face Swap (WaveSpeedAI · US$ 0.01/s · 1 cr/s; optional Voice Changer elevenlabs/voice-changer US$ 0.004/s + LatentSync US$ 0.01/s, min 3s, total US$ 0.024/s, max 5 min)",
@@ -176,7 +176,7 @@ test("optional voice plus LatentSync is US$ 0.024/s on face swap and US$ 0.134/s
       credits_charged: 134,
       voice_swap_enabled: true,
     }),
-    { provider: "body_swap", seconds: 10, costUsd: 1.34 },
+    { provider: "body_swap", seconds: 10, costUsd: 0.54 },
   );
   assert.deepEqual(
     resolveVideoCost({

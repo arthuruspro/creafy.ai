@@ -7,6 +7,7 @@ import {
   creditsToUsd,
   BODY_SWAP_CREDITS_PER_SECOND,
   BODY_SWAP_USD_PER_SECOND,
+  bodySwapCostUsd,
   bodySwapCredits,
   bodySwapDurationError,
   BODY_AND_VOICE_USD_PER_SECOND,
@@ -92,7 +93,7 @@ test("face, voice, and lip sync bill 2.4 credits/s inside 3s..300s, with a 3s li
 
 test("body swap bills 12 credits per rounded-up second inside 1s..120s", () => {
   assert.equal(BODY_SWAP_CREDITS_PER_SECOND, 12);
-  assert.equal(BODY_SWAP_USD_PER_SECOND, 0.12);
+  assert.equal(BODY_SWAP_USD_PER_SECOND, 0.04);
   assert.equal(bodySwapDurationError(undefined), "duration_seconds is required");
   assert.equal(bodySwapDurationError("10"), "duration_seconds is required");
   assert.equal(bodySwapDurationError(0), "duration_seconds is required");
@@ -109,17 +110,21 @@ test("body swap bills 12 credits per rounded-up second inside 1s..120s", () => {
   assert.equal(bodySwapCredits(120), 1440);
   assert.equal(creditsToUsd(bodySwapCredits(10.2)), 1.32);
   assert.equal(creditsToUsd(bodySwapCredits(1)), 0.12);
-  assert.equal(BODY_AND_VOICE_USD_PER_SECOND, 0.134);
+  assert.equal(bodySwapCostUsd(10), 0.4);
+  assert.equal(bodySwapCostUsd(60), 2.4);
+  assert.equal(bodySwapCostUsd(1), 0.12);
+  assert.equal(bodySwapCostUsd(2), 0.12);
+  assert.equal(BODY_AND_VOICE_USD_PER_SECOND, 0.054);
   assert.equal(voiceChangerCredits(1), 1);
   assert.equal(voiceChangerCredits(2), 1);
   assert.equal(bodySwapWithVoiceCredits(10), 134);
   assert.equal(bodySwapWithVoiceCredits(1), 16);
   assert.equal(bodySwapWithVoiceCredits(2), 28);
   assert.equal(bodySwapWithVoiceCredits(120), 1608);
-  assert.equal(bodySwapWithVoiceCostUsd(120), 16.08);
-  assert.equal(bodySwapWithVoiceCostUsd(10), 1.34);
+  assert.equal(bodySwapWithVoiceCostUsd(120), 6.48);
+  assert.equal(bodySwapWithVoiceCostUsd(10), 0.54);
   assert.equal(bodySwapWithVoiceCostUsd(1), 0.154);
-  assert.equal(bodySwapWithVoiceCostUsd(2), 0.278);
+  assert.equal(bodySwapWithVoiceCostUsd(2), 0.158);
   assert.equal(bodySwapCredits(10), 120);
 });
 

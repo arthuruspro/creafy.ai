@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_BODY_SWAP_PROMPT } from "../../../lib/body-swap-prompt.ts";
 
 process.env.WAVESPEED_API_KEY = "test-wavespeed";
 process.env.SUPABASE_URL = "https://supabase.example";
@@ -36,7 +35,7 @@ function installFetch(mode: Mode) {
     if (url.includes("/rpc/refund_credits")) {
       return Response.json({ success: true, credits_used: 0, credits_limit: 1000, credits_remaining: 1000 });
     }
-    if (url.includes("p-video-2-pro/replace")) {
+    if (url.includes("wavespeed-ai/flash-swap")) {
       if (mode === "wavespeed-fail") return Response.json({ message: "nope" }, { status: 502 });
       return Response.json({ data: { id: "job-body" } });
     }
@@ -74,8 +73,8 @@ function refunded(calls: { url: string; body: any }[]) {
   return calls.filter((call) => call.url.includes("/rpc/refund_credits")).map((call) => call.body?.p_amount);
 }
 
-function replaceBody(calls: { url: string; body: any }[]) {
-  return calls.find((call) => call.url.includes("p-video-2-pro/replace"))?.body;
+function swapCall(calls: { url: string; body: any }[]) {
+  return calls.find((call) => call.url.includes("wavespeed-ai/flash-swap"));
 }
 
 test("POST /api/body-swap keeps body-only billing and prices optional voice plus lip sync", async () => {
@@ -85,30 +84,29 @@ test("POST /api/body-swap keeps body-only billing and prices optional voice plus
   assert.equal(deducted(calls), 120);
   assert.equal(inserted(calls).pipeline_stage, "body_swap");
   assert.equal(inserted(calls).credits_charged, 120);
-  assert.equal(inserted(calls).estimated_cost_usd, 1.2);
+  assert.equal(inserted(calls).estimated_cost_usd, 0.4);
   assert.equal(inserted(calls).voice_swap_enabled, undefined);
   assert.equal(inserted(calls).type, "body_swap");
-  assert.deepEqual(Object.keys(replaceBody(calls)).sort(), ["ignore_audio", "images", "prompt", "resolution", "save_audio", "video"]);
-  assert.equal(replaceBody(calls).resolution, "1080p");
-  assert.equal(replaceBody(calls).save_audio, true);
-  assert.equal(replaceBody(calls).ignore_audio, false);
-  assert.equal(replaceBody(calls).prompt, DEFAULT_BODY_SWAP_PROMPT);
-  assert.match(replaceBody(calls).prompt, /hair color, hair length, and hairstyle/);
-  assert.match(replaceBody(calls).prompt, /Preserve the source motion, camera, timing, and background/);
+  assert.equal(swapCall(calls)?.url, "https://api.wavespeed.ai/api/v3/wavespeed-ai/flash-swap");
+  assert.deepEqual(Object.keys(swapCall(calls)?.body).sort(), ["image", "resolution", "video"]);
+  assert.equal(swapCall(calls)?.body.resolution, "720p");
+  assert.equal(typeof swapCall(calls)?.body.image, "string");
+  assert.equal(typeof swapCall(calls)?.body.video, "string");
 
   calls = installFetch("ok");
   res = await POST(post({ voice_swap_enabled: false, target_voice_id: "not-a-voice", duration_seconds: 120, prompt: "keep the jacket" }));
   assert.equal(res.status, 200);
   assert.equal(deducted(calls), 1440);
   assert.equal(inserted(calls).pipeline_stage, "body_swap");
-  assert.equal(inserted(calls).estimated_cost_usd, 14.4);
+  assert.equal(inserted(calls).estimated_cost_usd, 4.8);
   assert.equal(inserted(calls).voice_swap_enabled, undefined);
-  assert.equal(replaceBody(calls).prompt, "keep the jacket");
+  assert.equal(swapCall(calls)?.body.prompt, undefined);
 
   calls = installFetch("ok");
-  res = await POST(post({ prompt: "   " }));
+  res = await POST(post({ duration_seconds: 1 }));
   assert.equal(res.status, 200);
-  assert.equal(replaceBody(calls).prompt, DEFAULT_BODY_SWAP_PROMPT);
+  assert.equal(deducted(calls), 12);
+  assert.equal(inserted(calls).estimated_cost_usd, 0.12);
 
   calls = installFetch("ok");
   res = await POST(post({ voice_swap_enabled: true, target_voice_id: "Alicia", duration_seconds: 10 }));
@@ -120,8 +118,8 @@ test("POST /api/body-swap keeps body-only billing and prices optional voice plus
   assert.equal(inserted(calls).target_voice_id, "Alicia");
   assert.equal(inserted(calls).pipeline_stage, "body_swapping");
   assert.equal(inserted(calls).credits_charged, 134);
-  assert.equal(inserted(calls).estimated_cost_usd, 1.34);
-  assert.equal(replaceBody(calls).prompt, DEFAULT_BODY_SWAP_PROMPT);
+  assert.equal(inserted(calls).estimated_cost_usd, 0.54);
+  assert.deepEqual(Object.keys(swapCall(calls)?.body).sort(), ["image", "resolution", "video"]);
 
   calls = installFetch("ok");
   res = await POST(post({ voice_swap_enabled: true, target_voice_id: "Sarah", duration_seconds: 1 }));
@@ -133,7 +131,7 @@ test("POST /api/body-swap keeps body-only billing and prices optional voice plus
   calls = installFetch("ok");
   res = await POST(post({ voice_swap_enabled: true, target_voice_id: "Sarah", duration_seconds: 2 }));
   assert.equal(deducted(calls), 28);
-  assert.equal(inserted(calls).estimated_cost_usd, 0.278);
+  assert.equal(inserted(calls).estimated_cost_usd, 0.158);
 
   calls = installFetch("ok");
   res = await POST(post({ voice_swap_enabled: true, target_voice_id: "Sarah", duration_seconds: 121 }));
@@ -159,7 +157,7 @@ test("POST /api/body-swap keeps body-only billing and prices optional voice plus
   const denied = await res.json();
   assert.equal(denied.error, "insufficient_credits");
   assert.equal(denied.credits_required, 134);
-  assert.equal(calls.some((call) => call.url.includes("p-video-2-pro/replace")), false);
+  assert.equal(calls.some((call) => call.url.includes("wavespeed-ai/flash-swap")), false);
 
   calls = installFetch("insert-fail");
   res = await POST(post({ voice_swap_enabled: true, target_voice_id: "Alicia", duration_seconds: 10 }));
