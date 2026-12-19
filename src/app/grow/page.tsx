@@ -22,7 +22,11 @@ import {
 } from "@/lib/credits";
 
 type RangeKey = "today" | "yesterday" | "7d" | "30d" | "max";
-type TabKey = "campaigns" | "adsets" | "ads" | "accounts" | "costs";
+type TabKey = "campaigns" | "adsets" | "ads" | "accounts" | "costs" | "feedback";
+type FeedbackCategory = "bug" | "billing" | "complaint" | "suggestion";
+type FeedbackStatus = "open" | "resolved";
+type FeedbackStatusFilter = "all" | FeedbackStatus;
+type FeedbackCategoryFilter = "all" | FeedbackCategory;
 type AccountStatus = "active" | "paused" | "banned" | "archived";
 
 type Money = {
@@ -159,6 +163,21 @@ type BackfillResult = {
   errors: string[];
 };
 
+type FeedbackItem = {
+  id: string;
+  user_id: string | null;
+  user_email: string | null;
+  user_plan: string | null;
+  category: string;
+  message: string;
+  page_context: string | null;
+  user_agent: string | null;
+  status: string;
+  created_at: string;
+};
+
+type FeedbackCounts = { total: number; open: number; resolved: number };
+
 const RANGES: { id: RangeKey; label: string }[] = [
   { id: "today", label: "Hoje" },
   { id: "yesterday", label: "Ontem" },
@@ -173,6 +192,21 @@ const TABS: { id: TabKey; label: string }[] = [
   { id: "ads", label: "Anúncios" },
   { id: "accounts", label: "Contas Meta" },
   { id: "costs", label: "Custos Internos (APIs)" },
+  { id: "feedback", label: "Feedback & Bugs" },
+];
+
+const FEEDBACK_STATUS_FILTERS: { id: FeedbackStatusFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "open", label: "Open" },
+  { id: "resolved", label: "Resolved" },
+];
+
+const FEEDBACK_CATEGORY_FILTERS: { id: FeedbackCategoryFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "bug", label: "Bug" },
+  { id: "billing", label: "Billing" },
+  { id: "complaint", label: "Complaint" },
+  { id: "suggestion", label: "Suggestion" },
 ];
 
 const MONTHS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
@@ -214,6 +248,35 @@ function statusClass(status: string | null): string {
   return "bg-gray-100 text-gray-500";
 }
 
+function feedbackCategoryClass(category: string): string {
+  if (category === "bug") return "bg-red-50 text-red-700";
+  if (category === "billing") return "bg-amber-50 text-amber-700";
+  if (category === "complaint") return "bg-orange-50 text-orange-700";
+  if (category === "suggestion") return "bg-[#EEF2FF] text-[#3b5bdb]";
+  return "bg-gray-100 text-gray-500";
+}
+
+function feedbackStatusClass(status: string): string {
+  if (status === "resolved") return "bg-emerald-50 text-emerald-700";
+  return "bg-amber-50 text-amber-700";
+}
+
+function formatFeedbackTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
+}
+
+function feedbackCounts(items: FeedbackItem[]): FeedbackCounts {
+  let open = 0;
+  let resolved = 0;
+  for (const item of items) {
+    if (item.status === "resolved") resolved += 1;
+    else open += 1;
+  }
+  return { total: items.length, open, resolved };
+}
+
 async function readError(res: Response): Promise<string> {
   const body = (await res.json().catch(() => null)) as { error?: string } | null;
   return body?.error || `Erro ${res.status}`;
@@ -246,6 +309,13 @@ export default function GrowPage() {
   const [statusOverrides, setStatusOverrides] = useState<Record<string, CampaignStatusValue>>({});
   const [pendingStatus, setPendingStatus] = useState<Record<string, true>>({});
   const [statusErrors, setStatusErrors] = useState<Record<string, string>>({});
+  const [feedback, setFeedback] = useState<FeedbackItem[]>([]);
+  const [feedbackCountsState, setFeedbackCountsState] = useState<FeedbackCounts>({ total: 0, open: 0, resolved: 0 });
+  const [feedbackError, setFeedbackError] = useState("");
+  const [feedbackLoading, setFeedbackLoading] = useState(false);
+  const [feedbackStatusFilter, setFeedbackStatusFilter] = useState<FeedbackStatusFilter>("all");
+  const [feedbackCategoryFilter, setFeedbackCategoryFilter] = useState<FeedbackCategoryFilter>("all");
+  const [pendingFeedback, setPendingFeedback] = useState<Record<string, true>>({});
   const statusRequest = useRef(0);
   const inflightStatus = useRef(new Set<string>());
 
@@ -345,9 +415,38 @@ export default function GrowPage() {
     }
   }, []);
 
+  const loadFeedback = useCallback(async () => {
+    setFeedbackLoading(true);
+    setFeedbackError("");
+    try {
+      const res = await fetch("/api/grow/feedback", { cache: "no-store" });
+      if (res.status === 401) {
+        setGate("login");
+        return;
+      }
+      if (res.status === 503) {
+        setGate("unavailable");
+        return;
+      }
+      if (!res.ok) throw new Error(await readError(res));
+      const body = (await res.json()) as { items?: FeedbackItem[]; counts?: FeedbackCounts };
+      const items = Array.isArray(body.items) ? body.items : [];
+      setFeedback(items);
+      setFeedbackCountsState(body.counts || feedbackCounts(items));
+    } catch (loadError) {
+      setFeedbackError(loadError instanceof Error ? loadError.message : "Falha ao carregar o feedback");
+    } finally {
+      setFeedbackLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (gate === "app") void load();
   }, [gate, load]);
+
+  useEffect(() => {
+    if (gate === "app" && tab === "feedback") void loadFeedback();
+  }, [gate, tab, loadFeedback]);
 
   useEffect(() => {
     if (gate !== "app") return;
@@ -400,6 +499,10 @@ export default function GrowPage() {
     setStatusOverrides({});
     setPendingStatus({});
     setStatusErrors({});
+    setFeedback([]);
+    setFeedbackCountsState({ total: 0, open: 0, resolved: 0 });
+    setFeedbackError("");
+    setPendingFeedback({});
     setGate("login");
   }
 
@@ -567,6 +670,47 @@ export default function GrowPage() {
     }
   }
 
+  async function toggleFeedbackStatus(item: FeedbackItem) {
+    if (pendingFeedback[item.id]) return;
+    const next: FeedbackStatus = item.status === "resolved" ? "open" : "resolved";
+    setPendingFeedback((prev) => ({ ...prev, [item.id]: true }));
+    setFeedbackError("");
+    try {
+      const res = await fetch("/api/grow/feedback", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: item.id, status: next }),
+      });
+      if (res.status === 401) {
+        setGate("login");
+        return;
+      }
+      if (!res.ok) throw new Error(await readError(res));
+      const body = (await res.json()) as { item?: FeedbackItem };
+      const updatedStatus = body.item?.status || next;
+      setFeedback((current) => current.map((row) => (row.id === item.id ? { ...row, status: updatedStatus } : row)));
+      setFeedbackCountsState((current) => {
+        const wasResolved = item.status === "resolved";
+        const nowResolved = updatedStatus === "resolved";
+        if (wasResolved === nowResolved) return current;
+        return {
+          total: current.total,
+          open: current.open + (nowResolved ? -1 : 1),
+          resolved: current.resolved + (nowResolved ? 1 : -1),
+        };
+      });
+    } catch (toggleError) {
+      setFeedbackError(toggleError instanceof Error ? toggleError.message : "Não foi possível atualizar o feedback");
+    } finally {
+      setPendingFeedback((prev) => {
+        if (!prev[item.id]) return prev;
+        const copy = { ...prev };
+        delete copy[item.id];
+        return copy;
+      });
+    }
+  }
+
   const rows = useMemo(() => {
     if (!summary) return [];
     if (tab === "campaigns") return summary.campaigns;
@@ -574,6 +718,14 @@ export default function GrowPage() {
     if (tab === "ads") return summary.ads;
     return summary.accounts;
   }, [summary, tab]);
+
+  const visibleFeedback = useMemo(() => {
+    return feedback.filter((item) => {
+      if (feedbackStatusFilter !== "all" && item.status !== feedbackStatusFilter) return false;
+      if (feedbackCategoryFilter !== "all" && item.category !== feedbackCategoryFilter) return false;
+      return true;
+    });
+  }, [feedback, feedbackStatusFilter, feedbackCategoryFilter]);
 
   const statsByAccount = useMemo(() => {
     const map = new Map<string, BreakdownRow>();
@@ -660,43 +812,45 @@ export default function GrowPage() {
       </header>
 
       <main className="mx-auto w-full min-w-0 max-w-7xl px-4 py-6 sm:px-5">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between mb-6">
-          <div className="flex flex-wrap items-center gap-2">
-            {RANGES.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setRange(item.id)}
-                className={`px-4 py-2 rounded-lg text-[13px] font-medium cursor-pointer ${range === item.id ? "bg-[#1a1a1a] text-white" : "bg-white text-[#555] border border-gray-200 hover:border-[#999]"}`}
-              >
-                {item.label}
+        {tab !== "feedback" && (
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between mb-6">
+            <div className="flex flex-wrap items-center gap-2">
+              {RANGES.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setRange(item.id)}
+                  className={`px-4 py-2 rounded-lg text-[13px] font-medium cursor-pointer ${range === item.id ? "bg-[#1a1a1a] text-white" : "bg-white text-[#555] border border-gray-200 hover:border-[#999]"}`}
+                >
+                  {item.label}
+                </button>
+              ))}
+              <span className="text-[12px] text-[#999] ml-1">Brasília</span>
+              {summary && (
+                <span className="text-[12px] text-[#777]">
+                  {formatDay(summary.since)} – {formatDay(summary.until)}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" onClick={() => void syncMeta()} disabled={syncing} className="px-4 py-2 rounded-lg bg-[#1a1a1a] text-white text-[13px] font-semibold disabled:opacity-50 cursor-pointer">
+                {syncing ? "Atualizando…" : "Atualizar Meta agora"}
               </button>
-            ))}
-            <span className="text-[12px] text-[#999] ml-1">Brasília</span>
-            {summary && (
-              <span className="text-[12px] text-[#777]">
-                {formatDay(summary.since)} – {formatDay(summary.until)}
-              </span>
-            )}
+              <button type="button" onClick={() => void syncStripe()} disabled={backfilling} className="px-4 py-2 rounded-lg bg-white border border-gray-200 text-[13px] font-semibold text-[#1a1a1a] disabled:opacity-50 cursor-pointer">
+                {backfilling ? "Sincronizando…" : "Sincronizar Stripe"}
+              </button>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={() => void syncMeta()} disabled={syncing} className="px-4 py-2 rounded-lg bg-[#1a1a1a] text-white text-[13px] font-semibold disabled:opacity-50 cursor-pointer">
-              {syncing ? "Atualizando…" : "Atualizar Meta agora"}
-            </button>
-            <button type="button" onClick={() => void syncStripe()} disabled={backfilling} className="px-4 py-2 rounded-lg bg-white border border-gray-200 text-[13px] font-semibold text-[#1a1a1a] disabled:opacity-50 cursor-pointer">
-              {backfilling ? "Sincronizando…" : "Sincronizar Stripe"}
-            </button>
-          </div>
-        </div>
+        )}
 
-        {loading && <p className="text-[13px] text-[#999] mb-4">Carregando…</p>}
-        {error && <p className="mb-4 text-[13px] text-red-600">{error}</p>}
+        {tab !== "feedback" && loading && <p className="text-[13px] text-[#999] mb-4">Carregando…</p>}
+        {tab !== "feedback" && error && <p className="mb-4 text-[13px] text-red-600">{error}</p>}
         {notice && notice !== error && <p className="mb-4 text-[13px] text-[#444]">{notice}</p>}
-        {summary?.warnings.map((warning) => (
+        {tab !== "feedback" && summary?.warnings.map((warning) => (
           <p key={warning} className="text-[13px] text-amber-700 mb-2">{warning}</p>
         ))}
 
-        {kpis && (
+        {tab !== "feedback" && kpis && (
           <>
             <section className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
               <Kpi label="Gasto" value={money(kpis.spend_brl)} detail={currencyDetail(kpis.spend_by_currency)} />
@@ -732,7 +886,21 @@ export default function GrowPage() {
 
         {tab === "campaigns" && statusHint && <p className="mb-3 text-[12px] text-amber-700">{statusHint}</p>}
 
-        {tab === "costs" ? (
+        {tab === "feedback" ? (
+          <FeedbackPanel
+            items={visibleFeedback}
+            counts={feedbackCountsState}
+            error={feedbackError}
+            loading={feedbackLoading}
+            statusFilter={feedbackStatusFilter}
+            categoryFilter={feedbackCategoryFilter}
+            pending={pendingFeedback}
+            onStatusFilter={setFeedbackStatusFilter}
+            onCategoryFilter={setFeedbackCategoryFilter}
+            onToggle={(item) => void toggleFeedbackStatus(item)}
+            onRefresh={() => void loadFeedback()}
+          />
+        ) : tab === "costs" ? (
           <InternalCostsPanel data={costs} error={costsError} loading={loading} />
         ) : tab !== "accounts" ? (
           <section className="w-full max-w-full overflow-x-auto rounded-2xl border border-gray-100 bg-white shadow-sm">
@@ -965,6 +1133,127 @@ function CampaignStatusSwitch({
         </p>
       )}
     </div>
+  );
+}
+
+function FeedbackPanel({
+  items,
+  counts,
+  error,
+  loading,
+  statusFilter,
+  categoryFilter,
+  pending,
+  onStatusFilter,
+  onCategoryFilter,
+  onToggle,
+  onRefresh,
+}: {
+  items: FeedbackItem[];
+  counts: FeedbackCounts;
+  error: string;
+  loading: boolean;
+  statusFilter: FeedbackStatusFilter;
+  categoryFilter: FeedbackCategoryFilter;
+  pending: Record<string, true>;
+  onStatusFilter: (value: FeedbackStatusFilter) => void;
+  onCategoryFilter: (value: FeedbackCategoryFilter) => void;
+  onToggle: (item: FeedbackItem) => void;
+  onRefresh: () => void;
+}) {
+  return (
+    <section className="grid gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-[16px] font-extrabold text-[#1a1a1a]">Feedback & Bugs</h2>
+          <p className="mt-1 text-[12px] text-[#888]">User bug reports, billing issues, complaints, and suggestions.</p>
+        </div>
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={loading}
+          className="px-4 py-2 rounded-lg bg-white border border-gray-200 text-[13px] font-semibold text-[#1a1a1a] disabled:opacity-50 cursor-pointer"
+        >
+          {loading ? "Loading…" : "Refresh"}
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <Kpi label="Total" value={String(counts.total)} detail="Latest 200 reports" />
+        <Kpi label="Open" value={String(counts.open)} detail="Waiting for review" tone={counts.open > 0 ? "bad" : undefined} />
+        <Kpi label="Resolved" value={String(counts.resolved)} detail="Marked done" tone="good" />
+      </div>
+
+      <div className="flex flex-col gap-3">
+        <div className="flex max-w-full flex-wrap gap-2">
+          {FEEDBACK_STATUS_FILTERS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onStatusFilter(item.id)}
+              className={`whitespace-nowrap rounded-full px-4 py-2 text-[13px] font-semibold cursor-pointer ${statusFilter === item.id ? "bg-[#1a1a1a] text-white" : "border border-gray-200 bg-white text-[#666]"}`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex max-w-full flex-wrap gap-2">
+          {FEEDBACK_CATEGORY_FILTERS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onCategoryFilter(item.id)}
+              className={`whitespace-nowrap rounded-full px-4 py-2 text-[13px] font-semibold cursor-pointer ${categoryFilter === item.id ? "bg-[#EEF2FF] text-[#3b5bdb]" : "border border-gray-200 bg-white text-[#666]"}`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {loading && items.length === 0 && <p className="text-[13px] text-[#999]">Loading feedback…</p>}
+      {error && <p className="text-[13px] text-red-600">{error}</p>}
+
+      <div className="grid gap-3">
+        {items.map((item) => {
+          const resolved = item.status === "resolved";
+          return (
+            <article key={item.id} className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`px-2 py-1 rounded-md text-[11px] font-semibold uppercase ${feedbackCategoryClass(item.category)}`}>
+                    {item.category}
+                  </span>
+                  <span className={`px-2 py-1 rounded-md text-[11px] font-semibold uppercase ${feedbackStatusClass(item.status)}`}>
+                    {item.status}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onToggle(item)}
+                  disabled={Boolean(pending[item.id])}
+                  className="px-3 py-2 rounded-lg bg-[#1a1a1a] text-white text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {pending[item.id] ? "Saving…" : resolved ? "Reopen" : "Mark resolved"}
+                </button>
+              </div>
+              <p className="mt-3 whitespace-pre-wrap text-[14px] leading-relaxed text-[#1a1a1a]">{item.message}</p>
+              <dl className="mt-3 grid gap-1 text-[12px] text-[#777] sm:grid-cols-2">
+                <div>Email: {item.user_email || "—"}</div>
+                <div>Plan: {item.user_plan || "—"}</div>
+                <div>Page: {item.page_context || "—"}</div>
+                <div>Time: {formatFeedbackTime(item.created_at)}</div>
+              </dl>
+            </article>
+          );
+        })}
+        {!loading && !error && items.length === 0 && (
+          <div className="rounded-2xl border border-gray-100 bg-white px-4 py-10 text-center text-[14px] text-[#999] shadow-sm">
+            No feedback matches these filters.
+          </div>
+        )}
+      </div>
+    </section>
   );
 }
 
