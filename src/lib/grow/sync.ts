@@ -1,3 +1,4 @@
+import { discoverMetaAdAccounts, type DiscoveryResult } from "./discover";
 import { classifyMetaError, parseInsightRow, type MetaInsight } from "./meta";
 import { redactSecrets } from "./redact";
 import { GrowError, readSupabaseError, supabaseFetch, supabaseSelectAll } from "./supabase";
@@ -131,6 +132,7 @@ async function upsertInsights(account: AdAccount, insights: MetaInsight[]): Prom
 }
 
 export async function syncMetaSpend(since: string, until: string) {
+  const discovery: DiscoveryResult = await discoverMetaAdAccounts();
   const accounts = await supabaseSelectAll<AdAccount>(
     "/rest/v1/meta_ad_accounts?select=id,label,ad_account_id,access_token,currency,status&order=label.asc",
   );
@@ -183,5 +185,5 @@ export async function syncMetaSpend(since: string, until: string) {
     }
   }
 
-  return { since, until, timezone: "America/Sao_Paulo", accounts: results };
+  return { since, until, timezone: "America/Sao_Paulo", discovery, accounts: results };
 }
