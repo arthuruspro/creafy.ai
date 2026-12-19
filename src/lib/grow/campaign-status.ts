@@ -1,20 +1,24 @@
 import { normalizeAdAccountId } from "./accounts";
+import { hasCampaignBudget, parseBudgetSnapshot, type AdsetBudget, type BudgetSnapshot } from "./budget";
 import { classifyMetaError } from "./meta";
 import { redactSecrets } from "./redact";
 import { GrowError, readSupabaseError, supabaseFetch, supabaseSelectAll } from "./supabase";
 
 export type CampaignStatusValue = "ACTIVE" | "PAUSED";
 
-export type CampaignStatusEntry = {
+export type CampaignStatusEntry = BudgetSnapshot & {
   status: string;
   effective_status: string;
   ad_account_id: string;
   name: string;
+  currency: string;
+  adsets: AdsetBudget[];
 };
 
 type AccountToken = {
   ad_account_id: string;
   access_token: string;
+  currency: string | null;
 };
 
 const GRAPH = "https://graph.facebook.com/v21.0";
@@ -61,8 +65,9 @@ async function fetchAccountCampaigns(
   const adAccountId = normalizeAdAccountId(account.ad_account_id) || account.ad_account_id;
   if (!token) return { entries: [], error: `${adAccountId}: conta sem access token.` };
 
+  const currency = (account.currency || "USD").toUpperCase();
   const params = new URLSearchParams({
-    fields: "id,name,status,effective_status",
+    fields: "id,name,status,effective_status,daily_budget,lifetime_budget,budget_remaining",
     limit: "200",
     access_token: token,
   });
@@ -85,12 +90,36 @@ async function fetchAccountCampaigns(
             effective_status: text(row.effective_status),
             ad_account_id: adAccountId,
             name: text(row.name),
+            currency,
+            adsets: [],
+            ...parseBudgetSnapshot(row),
           },
         ]);
       }
       const next = body && typeof body === "object" && "paging" in body ? (body.paging as { next?: unknown }).next : null;
       url = typeof next === "string" && next.startsWith("https://graph.facebook.com/") ? next : null;
     }
+
+    if (entries.some(([, entry]) => !hasCampaignBudget(entry))) {
+      const adsets = await fetchAccountAdsets(adAccountId, token);
+      const byCampaign = new Map<string, AdsetBudget[]>();
+      for (const adset of adsets) {
+        const list = byCampaign.get(adset.campaign_id) || [];
+        list.push({
+          id: adset.id,
+          name: adset.name,
+          status: adset.status,
+          daily_budget: adset.daily_budget,
+          lifetime_budget: adset.lifetime_budget,
+          budget_remaining: adset.budget_remaining,
+        });
+        byCampaign.set(adset.campaign_id, list);
+      }
+      for (const [id, entry] of entries) {
+        if (!hasCampaignBudget(entry)) entry.adsets = byCampaign.get(id) || [];
+      }
+    }
+
     return { entries, error: null };
   } catch (error) {
     const message = redactSecrets(error instanceof Error ? error.message : "Falha ao ler campanhas");
@@ -98,9 +127,45 @@ async function fetchAccountCampaigns(
   }
 }
 
+async function fetchAccountAdsets(
+  adAccountId: string,
+  token: string,
+): Promise<(AdsetBudget & { campaign_id: string })[]> {
+  const params = new URLSearchParams({
+    fields: "id,name,status,campaign_id,daily_budget,lifetime_budget,budget_remaining",
+    limit: "200",
+    access_token: token,
+  });
+  let url: string | null = `${GRAPH}/${encodeURIComponent(adAccountId)}/adsets?${params}`;
+  const adsets: (AdsetBudget & { campaign_id: string })[] = [];
+
+  for (let page = 0; page < 5 && url; page++) {
+    const body = await readGraph(url);
+    const data = body && typeof body === "object" && "data" in body && Array.isArray(body.data) ? body.data : [];
+    for (const item of data) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as Record<string, unknown>;
+      const id = text(row.id);
+      const campaignId = text(row.campaign_id);
+      if (!/^\d+$/.test(id) || !/^\d+$/.test(campaignId)) continue;
+      adsets.push({
+        id,
+        name: text(row.name),
+        status: text(row.status),
+        campaign_id: campaignId,
+        ...parseBudgetSnapshot(row),
+      });
+    }
+    const next = body && typeof body === "object" && "paging" in body ? (body.paging as { next?: unknown }).next : null;
+    url = typeof next === "string" && next.startsWith("https://graph.facebook.com/") ? next : null;
+  }
+
+  return adsets;
+}
+
 export async function listCampaignStatuses(): Promise<{ campaigns: Record<string, CampaignStatusEntry>; errors: string[] }> {
   const accounts = await supabaseSelectAll<AccountToken>(
-    "/rest/v1/meta_ad_accounts?select=ad_account_id,access_token&status=eq.active&order=label.asc",
+    "/rest/v1/meta_ad_accounts?select=ad_account_id,access_token,currency&status=eq.active&order=label.asc",
   );
   const pages = await Promise.all(accounts.map((account) => fetchAccountCampaigns(account)));
   const campaigns: Record<string, CampaignStatusEntry> = {};

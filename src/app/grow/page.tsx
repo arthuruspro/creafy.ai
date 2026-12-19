@@ -97,16 +97,39 @@ type Account = {
 
 type CampaignStatusValue = "ACTIVE" | "PAUSED";
 
+type BudgetKind = "daily_budget" | "lifetime_budget";
+
+type AdsetBudget = {
+  id: string;
+  name: string;
+  status: string;
+  daily_budget: number | null;
+  lifetime_budget: number | null;
+  budget_remaining: number | null;
+};
+
 type CampaignStatusEntry = {
   status: string;
   effective_status: string;
   ad_account_id: string;
   name: string;
+  currency: string;
+  daily_budget: number | null;
+  lifetime_budget: number | null;
+  budget_remaining: number | null;
+  adsets: AdsetBudget[];
 };
 
 type SyncResult = {
   since: string;
   until: string;
+  discovery?: {
+    ok: boolean;
+    skipped: boolean;
+    upserted: number;
+    banned: number;
+    message: string | null;
+  };
   accounts: {
     label: string;
     ad_account_id: string;
@@ -237,6 +260,29 @@ function usd(value: number): string {
   return `US$ ${value.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+function formatBudget(cents: number | null, currency: string, kind: BudgetKind | null): string {
+  if (cents == null || !kind) return "—";
+  const amount = new Intl.NumberFormat("en-US", { style: "currency", currency: currency || "USD" }).format(cents / 100);
+  return kind === "daily_budget" ? `${amount}/day` : `${amount} lifetime`;
+}
+
+function budgetKindOf(daily: number | null, lifetime: number | null): BudgetKind | null {
+  if (daily != null) return "daily_budget";
+  if (lifetime != null) return "lifetime_budget";
+  return null;
+}
+
+function budgetCentsOf(daily: number | null, lifetime: number | null): number | null {
+  return daily ?? lifetime;
+}
+
+function budgetNeedsConfirm(kind: BudgetKind, currentCents: number | null, nextAmount: number): boolean {
+  const ceiling = kind === "daily_budget" ? 500 : 5000;
+  if (nextAmount > ceiling) return true;
+  if (currentCents != null && currentCents > 0 && Math.round(nextAmount * 100) > currentCents * 2) return true;
+  return false;
+}
+
 function credits(value: number): string {
   return `${value.toLocaleString("pt-BR")} cr`;
 }
@@ -309,6 +355,9 @@ export default function GrowPage() {
   const [statusOverrides, setStatusOverrides] = useState<Record<string, CampaignStatusValue>>({});
   const [pendingStatus, setPendingStatus] = useState<Record<string, true>>({});
   const [statusErrors, setStatusErrors] = useState<Record<string, string>>({});
+  const [budgetDrafts, setBudgetDrafts] = useState<Record<string, string>>({});
+  const [pendingBudget, setPendingBudget] = useState<Record<string, true>>({});
+  const [budgetErrors, setBudgetErrors] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<FeedbackItem[]>([]);
   const [feedbackCountsState, setFeedbackCountsState] = useState<FeedbackCounts>({ total: 0, open: 0, resolved: 0 });
   const [feedbackError, setFeedbackError] = useState("");
@@ -499,6 +548,9 @@ export default function GrowPage() {
     setStatusOverrides({});
     setPendingStatus({});
     setStatusErrors({});
+    setBudgetDrafts({});
+    setPendingBudget({});
+    setBudgetErrors({});
     setFeedback([]);
     setFeedbackCountsState({ total: 0, open: 0, resolved: 0 });
     setFeedbackError("");
@@ -524,6 +576,7 @@ export default function GrowPage() {
       setSyncResult(body);
       setNotice("Meta atualizada.");
       await load();
+      await loadCampaignStatus();
     } catch (syncError) {
       setNotice(syncError instanceof Error ? syncError.message : "Falha ao sincronizar a Meta");
     } finally {
@@ -653,6 +706,11 @@ export default function GrowPage() {
           effective_status: confirmed,
           ad_account_id: adAccountId,
           name: prev[campaignId]?.name || row.campaign_name,
+          currency: prev[campaignId]?.currency || "USD",
+          daily_budget: prev[campaignId]?.daily_budget ?? null,
+          lifetime_budget: prev[campaignId]?.lifetime_budget ?? null,
+          budget_remaining: prev[campaignId]?.budget_remaining ?? null,
+          adsets: prev[campaignId]?.adsets || [],
         },
       }));
       setStatusOverrides((prev) => ({ ...prev, [campaignId]: confirmed }));
@@ -665,6 +723,107 @@ export default function GrowPage() {
         if (!prev[campaignId]) return prev;
         const copy = { ...prev };
         delete copy[campaignId];
+        return copy;
+      });
+    }
+  }
+
+  async function saveBudget(target: {
+    key: string;
+    campaignId: string;
+    adAccountId: string;
+    objectId: string;
+    objectType: "campaign" | "adset";
+    kind: BudgetKind;
+    currentCents: number | null;
+  }) {
+    const raw = (budgetDrafts[target.key] || "").trim();
+    const amount = Number(raw.replace(",", "."));
+    if (!Number.isFinite(amount) || amount < 1) {
+      setBudgetErrors((prev) => ({ ...prev, [target.key]: "O orçamento mínimo é 1,00." }));
+      return;
+    }
+    const rounded = Math.round(amount * 100) / 100;
+    const needsConfirm = budgetNeedsConfirm(target.kind, target.currentCents, rounded);
+    if (needsConfirm) {
+      const label = target.kind === "daily_budget" ? `${rounded.toFixed(2)}/day` : `${rounded.toFixed(2)} lifetime`;
+      const ok = window.confirm(`Confirmar orçamento de ${label}? O valor é maior que o dobro do atual ou passa do teto de segurança.`);
+      if (!ok) return;
+    }
+
+    setPendingBudget((prev) => ({ ...prev, [target.key]: true }));
+    setBudgetErrors((prev) => {
+      if (!prev[target.key]) return prev;
+      const copy = { ...prev };
+      delete copy[target.key];
+      return copy;
+    });
+
+    try {
+      const res = await fetch("/api/grow/campaign-budget", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ad_account_id: target.adAccountId,
+          object_id: target.objectId,
+          object_type: target.objectType,
+          budget_kind: target.kind,
+          amount: rounded,
+          confirm: needsConfirm,
+        }),
+      });
+      const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; cents?: number } | null;
+      if (res.status === 401) {
+        setGate("login");
+        return;
+      }
+      if (!res.ok || !body?.ok || typeof body.cents !== "number") {
+        setBudgetErrors((prev) => ({ ...prev, [target.key]: body?.error || "Não foi possível atualizar o orçamento." }));
+        return;
+      }
+      const cents = body.cents;
+      setCampaignStatus((prev) => {
+        const current = prev[target.campaignId];
+        if (!current) return prev;
+        if (target.objectType === "campaign") {
+          return {
+            ...prev,
+            [target.campaignId]: {
+              ...current,
+              daily_budget: target.kind === "daily_budget" ? cents : null,
+              lifetime_budget: target.kind === "lifetime_budget" ? cents : null,
+            },
+          };
+        }
+        return {
+          ...prev,
+          [target.campaignId]: {
+            ...current,
+            adsets: current.adsets.map((adset) =>
+              adset.id === target.objectId
+                ? {
+                    ...adset,
+                    daily_budget: target.kind === "daily_budget" ? cents : null,
+                    lifetime_budget: target.kind === "lifetime_budget" ? cents : null,
+                  }
+                : adset,
+            ),
+          },
+        };
+      });
+      setBudgetDrafts((prev) => {
+        if (!(target.key in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[target.key];
+        return copy;
+      });
+    } catch {
+      setBudgetErrors((prev) => ({ ...prev, [target.key]: "Não foi possível atualizar o orçamento." }));
+    } finally {
+      setPendingBudget((prev) => {
+        if (!prev[target.key]) return prev;
+        const copy = { ...prev };
+        delete copy[target.key];
         return copy;
       });
     }
@@ -904,11 +1063,14 @@ export default function GrowPage() {
           <InternalCostsPanel data={costs} error={costsError} loading={loading} />
         ) : tab !== "accounts" ? (
           <section className="w-full max-w-full overflow-x-auto rounded-2xl border border-gray-100 bg-white shadow-sm">
-            <table className={`w-full ${tab === "campaigns" ? "min-w-[1240px]" : "min-w-[1080px]"}`}>
+            <table className={`w-full ${tab === "campaigns" ? "min-w-[1480px]" : "min-w-[1080px]"}`}>
               <thead>
                 <tr className="border-b border-gray-100 text-left">
                   {tab === "campaigns" && (
                     <th className="w-[168px] px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-[#999]">Status</th>
+                  )}
+                  {tab === "campaigns" && (
+                    <th className="min-w-[220px] px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-[#999]">Orçamento</th>
                   )}
                   {["Nome", "Gasto", "Líquido", "Lucro", "ROAS", "CPA", "Vendas", "Cliques", "CPC", "CPI (Init. Checkout)"].map((label) => (
                     <th key={label} className="px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-[#999]">{label}</th>
@@ -928,6 +1090,34 @@ export default function GrowPage() {
                           pending={Boolean(pendingStatus[row.campaign_id])}
                           error={statusErrors[row.campaign_id] || ""}
                           onToggle={() => void toggleCampaign(row)}
+                        />
+                      </td>
+                    )}
+                    {tab === "campaigns" && (
+                      <td className="min-w-[220px] px-4 py-3 align-top">
+                        <CampaignBudgetCell
+                          row={row}
+                          entry={campaignStatus[row.campaign_id]}
+                          ready={statusReady}
+                          drafts={budgetDrafts}
+                          pending={pendingBudget}
+                          errors={budgetErrors}
+                          onDraft={(key, value) => setBudgetDrafts((current) => ({ ...current, [key]: value }))}
+                          onCancel={(key) => {
+                            setBudgetDrafts((current) => {
+                              if (!(key in current)) return current;
+                              const copy = { ...current };
+                              delete copy[key];
+                              return copy;
+                            });
+                            setBudgetErrors((current) => {
+                              if (!current[key]) return current;
+                              const copy = { ...current };
+                              delete copy[key];
+                              return copy;
+                            });
+                          }}
+                          onSave={(target) => void saveBudget(target)}
                         />
                       </td>
                     )}
@@ -951,7 +1141,7 @@ export default function GrowPage() {
                 ))}
                 {rows.length === 0 && (
                   <tr>
-                    <td colSpan={tab === "campaigns" ? 11 : 10} className="px-4 py-10 text-center text-[14px] text-[#999]">Nenhum gasto ou venda neste período.</td>
+                    <td colSpan={tab === "campaigns" ? 12 : 10} className="px-4 py-10 text-center text-[14px] text-[#999]">Nenhum gasto ou venda neste período.</td>
                   </tr>
                 )}
               </tbody>
@@ -1048,6 +1238,9 @@ export default function GrowPage() {
         {syncResult && (
           <section className="mt-4 bg-white rounded-2xl border border-gray-100 p-4">
             <h2 className="text-[13px] font-semibold text-[#1a1a1a] mb-2">Sync Meta · {formatDay(syncResult.since)} – {formatDay(syncResult.until)}</h2>
+            {syncResult.discovery?.message && (
+              <p className={`mb-2 text-[13px] ${syncResult.discovery.ok ? "text-[#444]" : "text-amber-700"}`}>{syncResult.discovery.message}</p>
+            )}
             <ul className="space-y-1">
               {syncResult.accounts.length === 0 && <li className="text-[13px] text-[#999]">Nenhuma conta cadastrada.</li>}
               {syncResult.accounts.map((account) => (
@@ -1067,6 +1260,194 @@ export default function GrowPage() {
           </section>
         )}
       </main>
+    </div>
+  );
+}
+
+function CampaignBudgetCell({
+  row,
+  entry,
+  ready,
+  drafts,
+  pending,
+  errors,
+  onDraft,
+  onCancel,
+  onSave,
+}: {
+  row: BreakdownRow;
+  entry: CampaignStatusEntry | undefined;
+  ready: boolean;
+  drafts: Record<string, string>;
+  pending: Record<string, true>;
+  errors: Record<string, string>;
+  onDraft: (key: string, value: string) => void;
+  onCancel: (key: string) => void;
+  onSave: (target: {
+    key: string;
+    campaignId: string;
+    adAccountId: string;
+    objectId: string;
+    objectType: "campaign" | "adset";
+    kind: BudgetKind;
+    currentCents: number | null;
+  }) => void;
+}) {
+  if (!/^\d+$/.test(row.campaign_id)) {
+    return <span className="text-[14px] text-[#bbb]">—</span>;
+  }
+  if (!ready && !entry) {
+    return <span className="inline-block h-[22px] w-[88px] animate-pulse rounded bg-[#ececef]" aria-hidden />;
+  }
+  if (!entry) return <span className="text-[14px] text-[#bbb]">—</span>;
+
+  const campaignKind = budgetKindOf(entry.daily_budget, entry.lifetime_budget);
+  if (campaignKind) {
+    return (
+      <BudgetEditor
+        editorKey={`campaign:${row.campaign_id}`}
+        label={formatBudget(budgetCentsOf(entry.daily_budget, entry.lifetime_budget), entry.currency, campaignKind)}
+        status={entry.status}
+        currency={entry.currency}
+        kind={campaignKind}
+        currentCents={budgetCentsOf(entry.daily_budget, entry.lifetime_budget)}
+        draft={drafts[`campaign:${row.campaign_id}`]}
+        pending={Boolean(pending[`campaign:${row.campaign_id}`])}
+        error={errors[`campaign:${row.campaign_id}`] || ""}
+        onDraft={onDraft}
+        onCancel={onCancel}
+        onSave={() =>
+          onSave({
+            key: `campaign:${row.campaign_id}`,
+            campaignId: row.campaign_id,
+            adAccountId: entry.ad_account_id || row.ad_account_id,
+            objectId: row.campaign_id,
+            objectType: "campaign",
+            kind: campaignKind,
+            currentCents: budgetCentsOf(entry.daily_budget, entry.lifetime_budget),
+          })
+        }
+      />
+    );
+  }
+
+  if (entry.adsets.length === 0) {
+    return (
+      <div>
+        <div className="text-[12px] font-semibold uppercase tracking-wide text-[#999]">ABO</div>
+        <div className="text-[13px] text-[#bbb]">Sem orçamento de conjunto</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="grid gap-2">
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-[#999]">ABO · conjuntos</div>
+      {entry.adsets.map((adset) => {
+        const kind = budgetKindOf(adset.daily_budget, adset.lifetime_budget) || "daily_budget";
+        const key = `adset:${adset.id}`;
+        return (
+          <div key={adset.id}>
+            <div className="truncate text-[11px] text-[#777]" title={adset.name || adset.id}>
+              {adset.name || adset.id} · {adset.status || "—"}
+            </div>
+            <BudgetEditor
+              editorKey={key}
+              label={formatBudget(budgetCentsOf(adset.daily_budget, adset.lifetime_budget), entry.currency, budgetKindOf(adset.daily_budget, adset.lifetime_budget))}
+              status={adset.status}
+              currency={entry.currency}
+              kind={kind}
+              currentCents={budgetCentsOf(adset.daily_budget, adset.lifetime_budget)}
+              draft={drafts[key]}
+              pending={Boolean(pending[key])}
+              error={errors[key] || ""}
+              onDraft={onDraft}
+              onCancel={onCancel}
+              onSave={() =>
+                onSave({
+                  key,
+                  campaignId: row.campaign_id,
+                  adAccountId: entry.ad_account_id || row.ad_account_id,
+                  objectId: adset.id,
+                  objectType: "adset",
+                  kind,
+                  currentCents: budgetCentsOf(adset.daily_budget, adset.lifetime_budget),
+                })
+              }
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function BudgetEditor({
+  editorKey,
+  label,
+  status,
+  currency,
+  kind,
+  currentCents,
+  draft,
+  pending,
+  error,
+  onDraft,
+  onCancel,
+  onSave,
+}: {
+  editorKey: string;
+  label: string;
+  status: string;
+  currency: string;
+  kind: BudgetKind;
+  currentCents: number | null;
+  draft: string | undefined;
+  pending: boolean;
+  error: string;
+  onDraft: (key: string, value: string) => void;
+  onCancel: (key: string) => void;
+  onSave: () => void;
+}) {
+  const editing = draft !== undefined;
+  if (!editing) {
+    return (
+      <div>
+        <button
+          type="button"
+          onClick={() => onDraft(editorKey, currentCents != null ? (currentCents / 100).toFixed(2) : "")}
+          className="text-left text-[13px] font-semibold text-[#1a1a1a] underline decoration-dotted underline-offset-2 cursor-pointer"
+          title="Editar orçamento"
+        >
+          {label}
+        </button>
+        <div className="text-[11px] uppercase tracking-wide text-[#999]">{status || "—"}</div>
+        {error && <p className="mt-1 text-[11px] text-red-600">{error}</p>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="grid gap-1">
+      <div className="flex items-center gap-1">
+        <span className="text-[11px] text-[#999]">{currency}</span>
+        <input
+          type="text"
+          inputMode="decimal"
+          aria-label={`Novo orçamento ${kind === "daily_budget" ? "diário" : "vitalício"}`}
+          value={draft}
+          disabled={pending}
+          onChange={(event) => onDraft(editorKey, event.target.value)}
+          className="w-24 rounded-lg border border-gray-200 px-2 py-1 text-[12px]"
+        />
+        <button type="button" onClick={onSave} disabled={pending} className="text-[12px] font-semibold text-[#3b5bdb] disabled:text-[#ccc] cursor-pointer">
+          {pending ? "…" : "Salvar"}
+        </button>
+        <button type="button" onClick={() => onCancel(editorKey)} disabled={pending} className="text-[12px] text-[#999] cursor-pointer">
+          Cancelar
+        </button>
+      </div>
+      {error && <p className="text-[11px] text-red-600">{error}</p>}
     </div>
   );
 }
