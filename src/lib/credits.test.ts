@@ -33,9 +33,16 @@ import {
   productAdCostUsd,
   productAdCreditsFromScript,
   productAdCreditsFromSeconds,
+  productAdDurationError,
   productAdSecondsFromScript,
   talkingPhotoCreditsFromDuration,
   talkingPhotoCreditsFromScript,
+  talkingPhotoCostUsd,
+  ttsCredits,
+  nativeUgcCredits,
+  nativeUgcCostUsd,
+  museVideoDurationError,
+  quoteCredits,
   VIDEO_TRANSLATE_USD_PER_SECOND,
   videoTranslateCostUsd,
   videoTranslateCredits,
@@ -139,19 +146,75 @@ test("talking photo bills 5 credits per second from script length or audio durat
   assert.equal(creditsToUsd(talkingPhotoCreditsFromDuration(8)), 0.4);
 });
 
-test("product ad bills 13 credits plus 5 per estimated second", () => {
-  assert.equal(PRODUCT_AD_COMPOSITE_USD, 0.126);
-  assert.equal(PRODUCT_AD_COMPOSITE_CREDITS, 13);
+test("talking photo ultra bills 10 credits per second with a 4s minimum plus TTS", () => {
+  assert.equal(talkingPhotoCreditsFromDuration(1, "ultra"), 40);
+  assert.equal(talkingPhotoCreditsFromDuration(4, "ultra"), 40);
+  assert.equal(talkingPhotoCreditsFromDuration(4.1, "ultra"), 50);
+  assert.equal(talkingPhotoCostUsd(8, "ultra"), 0.8);
+  assert.equal(ttsCredits("a"), 1);
+  assert.equal(ttsCredits("a".repeat(250)), 1);
+  assert.equal(ttsCredits("a".repeat(251)), 2);
+  assert.equal(talkingPhotoCreditsFromScript("a".repeat(15), "ultra"), 41);
+  assert.equal(talkingPhotoCostUsd(1, "ultra", "a".repeat(15)), 0.4006);
+});
+
+test("product ad bills 4 credits plus 5 per estimated second", () => {
+  assert.equal(PRODUCT_AD_COMPOSITE_USD, 0.0396);
+  assert.equal(PRODUCT_AD_COMPOSITE_CREDITS, 4);
   for (const chars of [1, 15, 16, 450, 5000]) {
     const script = "a".repeat(chars);
     const estSeconds = Math.max(1, Math.ceil(chars / 15));
     assert.equal(productAdSecondsFromScript(script), estSeconds);
-    assert.equal(productAdCreditsFromScript(`  ${script}  `), 13 + estSeconds * 5);
-    assert.equal(productAdCreditsFromSeconds(estSeconds), 13 + estSeconds * 5);
-    assert.equal(productAdCostUsd(estSeconds), Number((0.126 + estSeconds * 0.05).toFixed(4)));
+    assert.equal(productAdCreditsFromScript(`  ${script}  `), 4 + estSeconds * 5);
+    assert.equal(productAdCreditsFromSeconds(estSeconds), 4 + estSeconds * 5);
+    assert.equal(productAdCostUsd(estSeconds), Number((0.0396 + estSeconds * 0.05).toFixed(4)));
   }
-  assert.equal(productAdCreditsFromSeconds(30), 163);
-  assert.equal(productAdCostUsd(30), 1.626);
+  assert.equal(productAdCreditsFromSeconds(30), 154);
+  assert.equal(productAdCostUsd(30), 1.5396);
+});
+
+test("product ad ultra bills 4 credits plus 8 per second and rejects scripts over 30s", () => {
+  assert.equal(productAdDurationError("a".repeat(450), "ultra"), null);
+  assert.equal(
+    productAdDurationError("a".repeat(451), "ultra"),
+    "Ultra Realism Product Ad scripts must fit in 30 seconds (about 450 characters)",
+  );
+  assert.equal(productAdCreditsFromSeconds(1, "ultra"), 36);
+  assert.equal(productAdCreditsFromSeconds(30, "ultra"), 244);
+  assert.equal(productAdCostUsd(1, "ultra"), 0.3596);
+  assert.equal(productAdCostUsd(30, "ultra"), 2.4396);
+});
+
+test("native UGC and body swap ultra bill Muse seconds inside 4s..30s", () => {
+  assert.equal(museVideoDurationError(3), "Videos must be between 4 and 30 seconds");
+  assert.equal(museVideoDurationError(30), null);
+  assert.equal(museVideoDurationError(4.5), "Videos must be between 4 and 30 seconds");
+  assert.equal(nativeUgcCredits(4), 32);
+  assert.equal(nativeUgcCredits(30), 240);
+  assert.equal(nativeUgcCostUsd(10), 0.8);
+  assert.equal(bodySwapDurationError(3, "ultra"), "Ultra Realism Body Swap videos must be between 4 and 30 seconds");
+  assert.equal(bodySwapDurationError(30.1, "ultra"), "Ultra Realism Body Swap videos must be 30 seconds or shorter");
+  assert.equal(bodySwapDurationError(10, "ultra"), null);
+  assert.equal(bodySwapCredits(10, "ultra"), 160);
+  assert.equal(bodySwapCostUsd(10, "ultra"), 1.6);
+});
+
+test("credit quotes expose the exact pre-click cost", () => {
+  assert.deepEqual(quoteCredits({ feature: "product_ad", script: "a".repeat(15) }), {
+    feature: "product_ad",
+    quality: "standard",
+    billed_seconds: 1,
+    credits_required: 9,
+    estimated_cost_usd: 0.0896,
+  });
+  assert.deepEqual(quoteCredits({ feature: "native_ugc", duration_seconds: 8 }), {
+    feature: "native_ugc",
+    quality: "ultra",
+    billed_seconds: 8,
+    credits_required: 64,
+    estimated_cost_usd: 0.64,
+  });
+  assert.equal("error" in quoteCredits({ feature: "body_swap", quality: "ultra", duration_seconds: 31 }), true);
 });
 
 test("video translate bills ceil(duration × 2.5) credits inside 1s..120s", () => {

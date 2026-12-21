@@ -35,7 +35,7 @@ function installFetch(mode: Mode) {
     if (url.includes("/rpc/refund_credits")) {
       return Response.json({ success: true, credits_used: 0, credits_limit: 1000, credits_remaining: 1000 });
     }
-    if (url.includes("wavespeed-ai/flash-swap")) {
+    if (url.includes("wavespeed-ai/flash-swap") || url.includes("muse-video-2/video-edit")) {
       if (mode === "wavespeed-fail") return Response.json({ message: "nope" }, { status: 502 });
       return Response.json({ data: { id: "job-body" } });
     }
@@ -88,6 +88,7 @@ test("POST /api/body-swap keeps body-only billing and prices optional voice plus
   assert.equal(inserted(calls).voice_swap_enabled, undefined);
   assert.equal(inserted(calls).type, "body_swap");
   assert.equal(swapCall(calls)?.url, "https://api.wavespeed.ai/api/v3/wavespeed-ai/flash-swap");
+  assert.equal(inserted(calls).quality, "standard");
   assert.deepEqual(Object.keys(swapCall(calls)?.body).sort(), ["image", "resolution", "video"]);
   assert.equal(swapCall(calls)?.body.resolution, "720p");
   assert.equal(typeof swapCall(calls)?.body.image, "string");
@@ -174,4 +175,21 @@ test("POST /api/body-swap keeps body-only billing and prices optional voice plus
   assert.equal(res.status, 502);
   assert.deepEqual(refunded(calls), [134]);
   assert.equal(inserted(calls), undefined);
+
+  calls = installFetch("ok");
+  res = await POST(post({ quality: "ultra", duration_seconds: 31 }));
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /30 seconds/);
+  assert.equal(deducted(calls), undefined);
+
+  calls = installFetch("ok");
+  res = await POST(post({ quality: "ultra", duration_seconds: 10 }));
+  assert.equal(res.status, 200);
+  assert.equal(deducted(calls), 160);
+  assert.equal(inserted(calls).quality, "ultra");
+  assert.equal(inserted(calls).estimated_cost_usd, 1.6);
+  const ultraCall = calls.find((call) => call.url.includes("muse-video-2/video-edit"));
+  assert.equal(ultraCall?.url, "https://api.wavespeed.ai/api/v3/meta/muse-video-2/video-edit");
+  assert.equal(typeof ultraCall?.body.video, "string");
+  assert.equal(Array.isArray(ultraCall?.body.reference_images), true);
 });

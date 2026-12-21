@@ -143,5 +143,5 @@ test("POST /api/face-swap keeps face-only billing and prices optional voice swap
   calls = installFetch("insert-fail");
   res = await POST(post({ duration_seconds: 10 }));
   assert.equal(res.status, 500);
-  assert.deepEqual(refunded(calls), []);
+  assert.deepEqual(refunded(calls), [10]);
 });

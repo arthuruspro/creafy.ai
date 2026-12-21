@@ -1,13 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
-import { deductCredits, refundCredits } from "../../../lib/credit-ledger";
+import { deductCredits, failVideoAndRefundCredits, refundCredits } from "../../../lib/credit-ledger";
 import {
   MAX_TALKING_PHOTO_CHARS,
   creditsToUsd,
   insufficientCreditsPayload,
+  talkingPhotoCostUsd,
   talkingPhotoCreditsFromDuration,
   talkingPhotoCreditsFromScript,
   talkingPhotoSecondsFromScript,
+  talkingPhotoUltraBilledSeconds,
 } from "../../../lib/credits";
+import { parseGenerationQuality } from "../../../lib/generation-quality";
+import { isVoiceChangerVoiceId } from "../../../lib/voice-changer-voices";
+import { submitWaveSpeedJob, wavespeedErrorMessage } from "../../../lib/wavespeed";
 
 /*
   Generate Video — valida auth, debita créditos, chama HeyGen API, insere no Supabase.
@@ -27,8 +32,12 @@ import {
 */
 
 const HEYGEN_API_KEY = process.env.HEYGEN_API_KEY || "";
+const WAVESPEED_API_KEY = (process.env.WAVESPEED_API_KEY || "").trim();
 const SUPABASE_URL = process.env.SUPABASE_URL || "";
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+const BUCKET = "creafy-uploads";
+const SIGNED_READ_TTL_SECONDS = 3600;
+const AVATAR_IMAGE_HOSTS = ["heygen.ai", "heygen.com", "creafy.ai"];
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "https://app.creafy.ai",
@@ -83,6 +92,66 @@ function isAvatar6Engine(engineType: string | null): boolean {
 
 // Avatar 6 accepts only 1080p or 2k. Match the structured HeyGen error so a 720p
 // create can be retried once at 1080p, including after the default engine switches.
+function encodedObjectPath(path: string): string {
+  return path.split("/").map((segment) => encodeURIComponent(segment)).join("/");
+}
+
+function isOwnedPath(userId: string, path: unknown): path is string {
+  if (typeof path !== "string" || path.length === 0 || path.length > 1024) return false;
+  if (path.includes("\\") || path.includes("\0")) return false;
+  const segments = path.split("/");
+  if (segments.length < 2 || segments[0] !== userId) return false;
+  return segments.every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+
+function resolveStorageUrl(relativeOrAbsolute: string): string {
+  const value = relativeOrAbsolute.replace(/\s+/g, "");
+  if (/^https?:\/\//i.test(value)) return value;
+  const base = `${SUPABASE_URL.trim().replace(/\/+$/, "")}/storage/v1`;
+  if (value.startsWith("/")) return `${base}${value}`;
+  return `${base}/${value}`;
+}
+
+function isHttpsUrl(value: string): boolean {
+  if (!value || /\s/.test(value)) return false;
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function isAvatarImageUrl(value: string): boolean {
+  if (!value || value.length > 4096 || /\s/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password) return false;
+    const host = url.hostname.toLowerCase();
+    return AVATAR_IMAGE_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
+  } catch {
+    return false;
+  }
+}
+
+async function createSignedReadUrl(path: string): Promise<string | null> {
+  const signRes = await fetch(
+    `${SUPABASE_URL}/storage/v1/object/sign/${BUCKET}/${encodedObjectPath(path)}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
+        apikey: SUPABASE_SERVICE_KEY,
+      },
+      body: JSON.stringify({ expiresIn: SIGNED_READ_TTL_SECONDS }),
+    },
+  );
+  const signData = await signRes.json().catch(() => null);
+  const relative = signData?.signedURL || signData?.signedUrl;
+  if (!signRes.ok || typeof relative !== "string" || !relative) return null;
+  return resolveStorageUrl(relative);
+}
+
 function heygenRequires1080p(heygenData: any): boolean {
   const rawError = heygenData?.error;
   const message =
@@ -115,7 +184,7 @@ export async function POST(req: NextRequest) {
   };
 
   try {
-    if (!HEYGEN_API_KEY || !SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
+    if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
       console.error("Missing env vars for generate-video");
       return jsonResponse({ error: "Server error" }, 500);
     }
@@ -137,6 +206,7 @@ export async function POST(req: NextRequest) {
     const userId = user.id;
 
     // 2. Validar inputs
+    const payload = await req.json();
     const {
       script,
       avatar_name,
@@ -147,7 +217,10 @@ export async function POST(req: NextRequest) {
       duration_seconds,
       audio_duration,
       audio,
-    } = await req.json();
+    } = payload;
+    const parsedQuality = parseGenerationQuality(payload?.quality, payload?.tier);
+    if (parsedQuality.error) return jsonResponse({ error: parsedQuality.error }, 400);
+    const quality = parsedQuality.quality;
 
     if (!script || typeof script !== "string" || script.trim().length === 0) {
       return jsonResponse({ error: "Script is required" }, 400);
@@ -156,8 +229,17 @@ export async function POST(req: NextRequest) {
     if (trimmedScript.length > MAX_TALKING_PHOTO_CHARS) {
       return jsonResponse({ error: `Script exceeds ${MAX_TALKING_PHOTO_CHARS} characters` }, 400);
     }
-    if (!avatar_name && !heygenAvatarId) return jsonResponse({ error: "Avatar is required" }, 400);
-    if (!voice_name && !heygenVoiceId) return jsonResponse({ error: "Voice is required" }, 400);
+    if (quality === "standard") {
+      if (!HEYGEN_API_KEY) {
+        console.error("Missing HEYGEN_API_KEY for generate-video");
+        return jsonResponse({ error: "Server error" }, 500);
+      }
+      if (!avatar_name && !heygenAvatarId) return jsonResponse({ error: "Avatar is required" }, 400);
+      if (!voice_name && !heygenVoiceId) return jsonResponse({ error: "Voice is required" }, 400);
+    } else if (!WAVESPEED_API_KEY) {
+      console.error("Missing WAVESPEED_API_KEY for generate-video ultra");
+      return jsonResponse({ error: "Server error" }, 500);
+    }
 
     // 3. Checar assinatura. O débito acontece depois que avatar e voz existem.
     const profileRes = await supabaseFetch(
@@ -178,6 +260,126 @@ export async function POST(req: NextRequest) {
       subscriptionStatus === "unpaid"
     ) {
       return jsonResponse({ error: "Subscription inactive" }, 403);
+    }
+
+    if (quality === "ultra") {
+      const imagePath = typeof payload.person_image_path === "string" && payload.person_image_path.trim()
+        ? payload.person_image_path.trim()
+        : typeof payload.image_path === "string" ? payload.image_path.trim() : "";
+      const avatarImageUrl = typeof payload.avatar_image_url === "string" ? payload.avatar_image_url.trim() : "";
+      const audioPath = typeof payload.audio_path === "string" ? payload.audio_path.trim() : "";
+      if (imagePath && avatarImageUrl) {
+        return jsonResponse({ error: "Provide person_image_path or avatar_image_url, not both" }, 400);
+      }
+      if (!imagePath && !avatarImageUrl) {
+        return jsonResponse({ error: "person_image_path or avatar_image_url is required" }, 400);
+      }
+      if (imagePath && !isOwnedPath(userId, imagePath)) return jsonResponse({ error: "Invalid file path" }, 403);
+      if (avatarImageUrl && !isAvatarImageUrl(avatarImageUrl)) {
+        return jsonResponse({ error: "avatar_image_url must be an https HeyGen or Creafy avatar image" }, 400);
+      }
+      if (audioPath && !isOwnedPath(userId, audioPath)) return jsonResponse({ error: "Invalid file path" }, 403);
+
+      const ttsVoiceRaw = typeof payload.tts_voice_id === "string" && payload.tts_voice_id.trim()
+        ? payload.tts_voice_id.trim()
+        : typeof heygenVoiceId === "string" ? heygenVoiceId.trim() : "";
+      if (!audioPath) {
+        if (!ttsVoiceRaw || !isVoiceChangerVoiceId(ttsVoiceRaw)) {
+          return jsonResponse({ error: "tts_voice_id must be a supported voice when audio_path is omitted" }, 400);
+        }
+      }
+
+      const imageUrl = imagePath ? await createSignedReadUrl(imagePath) : avatarImageUrl;
+      if (!imageUrl || !isHttpsUrl(imageUrl)) {
+        return jsonResponse({ error: "Could not read uploaded files" }, 500);
+      }
+      const audioUrl = audioPath ? await createSignedReadUrl(audioPath) : null;
+      if (audioPath && (!audioUrl || !isHttpsUrl(audioUrl))) {
+        return jsonResponse({ error: "Could not read uploaded files" }, 500);
+      }
+
+      const audioSeconds = readAudioDurationSeconds(audio_duration, duration_seconds, duration, audio);
+      const estimatedSeconds = audioSeconds != null ? audioSeconds : talkingPhotoSecondsFromScript(trimmedScript);
+      const billedSeconds = talkingPhotoUltraBilledSeconds(estimatedSeconds);
+      const ttsScript = audioPath ? "" : trimmedScript;
+      const creditsRequired = talkingPhotoCreditsFromDuration(estimatedSeconds, "ultra", ttsScript);
+      const estimatedCostUsd = talkingPhotoCostUsd(estimatedSeconds, "ultra", ttsScript);
+      const deducted = await deductCredits(supabaseFetch, userId, creditsRequired);
+      if (!deducted) return jsonResponse({ error: "Server error" }, 500);
+      if (!deducted.success) {
+        if (deducted.credits_used == null && deducted.credits_limit == null) {
+          return jsonResponse({ error: "Profile not found" }, 404);
+        }
+        return jsonResponse(insufficientCreditsPayload(creditsRequired, deducted), 402);
+      }
+      chargedUserId = userId;
+      chargedAmount = creditsRequired;
+
+      const submitted = audioUrl
+        ? await submitWaveSpeedJob(WAVESPEED_API_KEY, "bytedance/omni-human-2.0", {
+            image: imageUrl,
+            audio: audioUrl,
+          })
+        : await submitWaveSpeedJob(WAVESPEED_API_KEY, "elevenlabs/eleven-v4-turbo", {
+            text: trimmedScript,
+            voice_id: ttsVoiceRaw,
+          });
+      if (!submitted.ok) {
+        console.error("WaveSpeed talking photo ultra failed:", wavespeedErrorMessage(submitted.body, submitted.status));
+        await releaseUnstartedCharge();
+        return jsonResponse({ error: "Video generation failed. Please try again." }, 502);
+      }
+      jobCreated = true;
+
+      const insertRes = await supabaseFetch("/rest/v1/videos", {
+        method: "POST",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({
+          user_id: userId,
+          type: "talking_photo",
+          script: trimmedScript,
+          status: "processing",
+          provider: "wavespeed",
+          pipeline_stage: audioUrl ? "generating_video" : "generating_tts",
+          provider_job_id: submitted.jobId,
+          provider_voice_id: ttsVoiceRaw || null,
+          face_image_path: imagePath || null,
+          duration_seconds: billedSeconds,
+          credits_charged: creditsRequired,
+          estimated_cost_usd: estimatedCostUsd,
+          credits_refunded: false,
+          quality: "ultra",
+          thumbnail_url: avatarImageUrl || null,
+        }),
+      });
+      const insertedVideos = await insertRes.json().catch(() => null);
+      const videoId = insertedVideos?.[0]?.id;
+      if (!insertRes.ok || !videoId) {
+        console.error(`WaveSpeed job ${submitted.jobId} was created but the video row was not saved.`, insertRes.status);
+        if (typeof videoId === "string" && videoId) {
+          chargedAmount = 0;
+          await failVideoAndRefundCredits(supabaseFetch, videoId, {
+            status: "failed",
+            pipeline_stage: "failed",
+            error_message: "Failed to save video",
+          });
+        } else {
+          chargedAmount = creditsRequired;
+          jobCreated = false;
+          await releaseUnstartedCharge();
+        }
+        return jsonResponse({ error: "Failed to save video" }, 500);
+      }
+      chargedAmount = 0;
+      return jsonResponse({
+        video_id: videoId,
+        status: "processing",
+        pipeline_stage: audioUrl ? "generating_video" : "generating_tts",
+        quality: "ultra",
+        credits_charged: creditsRequired,
+        credits_remaining: deducted.credits_remaining ?? 0,
+        credits_limit: deducted.credits_limit ?? 0,
+      });
     }
 
     // 4. Resolver HeyGen avatar_id e voice_id. Falha aqui não debita créditos.
@@ -329,9 +531,12 @@ export async function POST(req: NextRequest) {
       provider_job_id: providerJobId,
       provider_avatar_id: avatarProviderIdToUse,
       provider_voice_id: voiceProviderIdToUse,
+      type: "talking_photo",
       duration_seconds: billedSeconds,
       credits_charged: creditsRequired,
       estimated_cost_usd: creditsToUsd(creditsRequired),
+      credits_refunded: false,
+      quality: "standard",
     };
     if (avatarDbId) videoRow.avatar_id = avatarDbId;
     if (voiceDbId) videoRow.voice_id = voiceDbId;
@@ -347,16 +552,29 @@ export async function POST(req: NextRequest) {
 
     if (!insertRes.ok || !videoId) {
       console.error(
-        `HeyGen job ${providerJobId} was created but the video row was not saved. Credits remain charged.`,
+        `HeyGen job ${providerJobId} was created but the video row was not saved.`,
         JSON.stringify(insertedVideos),
       );
+      if (typeof videoId === "string" && videoId) {
+        chargedAmount = 0;
+        await failVideoAndRefundCredits(supabaseFetch, videoId, {
+          status: "failed",
+          error_message: "Failed to save video",
+        });
+      } else {
+        jobCreated = false;
+        await releaseUnstartedCharge();
+      }
       return jsonResponse({ error: "Failed to save video" }, 500);
     }
+
+    chargedAmount = 0;
 
     return jsonResponse({
       video_id: videoId,
       provider_job_id: providerJobId,
       status: "processing",
+      quality: "standard",
       credits_charged: creditsRequired,
       credits_remaining: deducted.credits_remaining ?? 0,
       credits_limit: deducted.credits_limit ?? 0,

@@ -3,13 +3,17 @@ import { deductCredits, failVideoAndRefundCredits, refundCredits } from "../../.
 import {
   MAX_TALKING_PHOTO_CHARS,
   insufficientCreditsPayload,
+  productAdBilledSeconds,
   productAdCostUsd,
   productAdCreditsFromScript,
+  productAdDurationError,
   productAdSecondsFromScript,
 } from "../../../lib/credits";
+import { parseGenerationQuality } from "../../../lib/generation-quality";
+import { submitWaveSpeedJob, wavespeedErrorMessage } from "../../../lib/wavespeed";
 
 /*
-  Product Ad — imagem composta na WaveSpeed, vídeo falado na HeyGen.
+  Product Ad — imagem composta na WaveSpeed, vídeo falado na HeyGen ou Muse Video 2.
 
   POST /api/product-ad
   Authorization: Bearer <supabase_jwt>
@@ -17,17 +21,19 @@ import {
     person_image_path?,   // path privado em creafy-uploads, do próprio usuário
     avatar_image_url?,    // https de avatar Creafy/HeyGen, no lugar do path
     product_image_path,   // path privado em creafy-uploads
-    script,               // 1..5000
-    voice_id,             // HeyGen voice_id
+    script,               // 1..5000 (Ultra: até ~450, 30s)
+    voice_id,             // HeyGen voice_id no Standard; ignorado no Ultra
     scene_preset?,        // holding (default) | desk | selfie | custom
-    custom_prompt?        // até 500, acrescentado ao prompt da cena
+    custom_prompt?,       // até 500, acrescentado ao prompt da cena
+    quality?,             // standard (default) | ultra. `tier` também é aceito
+    tier?
   }
 
-  Débito antes da WaveSpeed: 13 créditos da imagem (US$ 0.126) + 5 por segundo
-  estimado do roteiro (ceil(caracteres / 15), mínimo 1). O custo salvo é o custo
-  real de API, US$ 0.126 + segundos × US$ 0.05. Falha no submit ou no insert
-  devolve os créditos. O vídeo fica em pipeline_stage generating_composite até
-  o video-status mandar a imagem pra HeyGen.
+  Débito antes da WaveSpeed: 4 créditos da imagem (US$ 0.0396) + 5 por segundo
+  estimado no Standard, ou 8 por segundo no Ultra (mínimo 4s, máximo 30s).
+  Falha no submit ou no insert devolve os créditos. O vídeo fica em
+  pipeline_stage generating_composite até o video-status mandar a imagem
+  pra HeyGen (Standard) ou Muse Video 2 (Ultra).
 
   Env vars: WAVESPEED_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 */
@@ -38,7 +44,7 @@ const SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim(
 
 const BUCKET = "creafy-uploads";
 const SIGNED_READ_TTL_SECONDS = 3600;
-const WAVESPEED_PRODUCT_AD_URL = "https://api.wavespeed.ai/api/v3/google/nano-banana-pro/edit";
+const WAVESPEED_PRODUCT_AD_SLUG = "google/nano-banana-3/edit";
 const MAX_CUSTOM_PROMPT_CHARS = 500;
 const SCENE_PRESETS = new Set(["holding", "desk", "selfie", "custom"]);
 const AVATAR_IMAGE_HOSTS = ["heygen.ai", "heygen.com", "creafy.ai"];
@@ -146,11 +152,6 @@ async function createSignedReadUrl(path: string): Promise<string | null> {
   return resolveStorageUrl(relative);
 }
 
-function readPredictionId(body: any): string {
-  const id = body?.data?.id ?? body?.id;
-  return typeof id === "string" ? id.trim() : "";
-}
-
 function optionalString(value: unknown): { text: string; error?: string } {
   if (value === undefined || value === null) return { text: "" };
   if (typeof value !== "string") return { text: "", error: "must be a string" };
@@ -248,10 +249,17 @@ export async function POST(req: NextRequest) {
       return jsonResponse({ error: `Script exceeds ${MAX_TALKING_PHOTO_CHARS} characters` }, 400);
     }
 
+    const parsedQuality = parseGenerationQuality(body?.quality, body?.tier);
+    if (parsedQuality.error) return jsonResponse({ error: parsedQuality.error }, 400);
+    const quality = parsedQuality.quality;
+    const ultraDurationError = productAdDurationError(trimmedScript, quality);
+    if (ultraDurationError) return jsonResponse({ error: ultraDurationError }, 400);
+
     const voiceResult = optionalString(body?.voice_id);
-    if (voiceResult.error || !voiceResult.text || voiceResult.text.length > 128 || /\s/.test(voiceResult.text)) {
+    if (quality === "standard" && (voiceResult.error || !voiceResult.text || voiceResult.text.length > 128 || /\s/.test(voiceResult.text))) {
       return jsonResponse({ error: "voice_id is required" }, 400);
     }
+    if (voiceResult.error) return jsonResponse({ error: "voice_id must be a string" }, 400);
     const voiceId = voiceResult.text;
 
     const sceneRaw = body?.scene_preset;
@@ -294,9 +302,9 @@ export async function POST(req: NextRequest) {
       return jsonResponse({ error: "Could not read uploaded files" }, 500);
     }
 
-    const estSeconds = productAdSecondsFromScript(trimmedScript);
-    const creditsRequired = productAdCreditsFromScript(trimmedScript);
-    const estimatedCostUsd = productAdCostUsd(estSeconds);
+    const estSeconds = productAdBilledSeconds(productAdSecondsFromScript(trimmedScript), quality);
+    const creditsRequired = productAdCreditsFromScript(trimmedScript, quality);
+    const estimatedCostUsd = productAdCostUsd(estSeconds, quality);
     const deducted = await deductCredits(supabaseFetch, userId, creditsRequired);
     if (!deducted) return jsonResponse({ error: "Server error" }, 500);
     if (!deducted.success) {
@@ -308,26 +316,16 @@ export async function POST(req: NextRequest) {
     chargedUserId = userId;
     chargedAmount = creditsRequired;
 
-    const wavespeedRes = await fetch(WAVESPEED_PRODUCT_AD_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${WAVESPEED_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        images: [personUrl, productUrl],
-        prompt: productAdPrompt(scenePreset, customResult.text),
-        aspect_ratio: "9:16",
-        resolution: "1k",
-      }),
+    const submitted = await submitWaveSpeedJob(WAVESPEED_API_KEY, WAVESPEED_PRODUCT_AD_SLUG, {
+      images: [personUrl, productUrl],
+      prompt: productAdPrompt(scenePreset, customResult.text),
+      aspect_ratio: "9:16",
+      resolution: "1k",
     });
-    const wavespeedData = await wavespeedRes.json().catch(() => null);
-    const providerJobId = readPredictionId(wavespeedData);
+    const providerJobId = submitted.jobId;
 
-    if (!wavespeedRes.ok || !providerJobId) {
-      const wavespeedError =
-        wavespeedData?.message || wavespeedData?.error || wavespeedData?.data?.error || wavespeedRes.status;
-      console.error("WaveSpeed product ad failed:", wavespeedError);
+    if (!submitted.ok || !providerJobId) {
+      console.error("WaveSpeed product ad failed:", wavespeedErrorMessage(submitted.body, submitted.status));
       await releaseCharge();
       return jsonResponse({ error: "Video generation failed. Please try again." }, 502);
     }
@@ -351,6 +349,7 @@ export async function POST(req: NextRequest) {
         credits_charged: creditsRequired,
         estimated_cost_usd: estimatedCostUsd,
         credits_refunded: false,
+        quality,
       }),
     });
 
@@ -381,6 +380,7 @@ export async function POST(req: NextRequest) {
       video_id: videoId,
       status: "processing",
       pipeline_stage: "generating_composite",
+      quality,
       credits_charged: creditsRequired,
       credits_remaining: deducted.credits_remaining ?? 0,
       credits_limit: deducted.credits_limit ?? 0,

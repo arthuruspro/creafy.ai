@@ -8,7 +8,7 @@ import { supabaseEnv, supabaseSelectAll } from "@/lib/grow/supabase";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const VIDEO_SELECT = "user_id,provider,type,duration_seconds,estimated_cost_usd,credits_charged,voice_swap_enabled,created_at";
+const VIDEO_SELECT = "user_id,provider,type,duration_seconds,estimated_cost_usd,credits_charged,voice_swap_enabled,quality,created_at";
 const PAYMENT_SELECT = "user_id,amount_cents,refunded_cents,currency";
 
 function chunk<T>(items: T[], size: number): T[][] {

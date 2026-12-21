@@ -313,6 +313,7 @@ export async function POST(req: NextRequest) {
         ...(voiceSwapEnabled ? { voice_swap_enabled: true, target_voice_id: targetVoiceId } : {}),
         credits_charged: creditsRequired,
         estimated_cost_usd: estimatedCostUsd,
+        credits_refunded: false,
       }),
     });
 
@@ -320,29 +321,24 @@ export async function POST(req: NextRequest) {
     const videoId = insertedVideos?.[0]?.id;
 
     if (!insertRes.ok || !videoId) {
-      if (voiceSwapEnabled) {
-        console.error(
-          `WaveSpeed job ${providerJobId} was created but the video row was not saved. Refunding credits.`,
-          insertRes.status,
-        );
-        if (typeof videoId === "string" && videoId) {
-          chargedAmount = 0;
-          await failVideoAndRefundCredits(supabaseFetch, videoId, {
-            status: "failed",
-            pipeline_stage: "failed",
-            error_message: "Failed to save video",
-          });
-        } else {
-          await releaseCharge(true);
-        }
+      console.error(
+        `WaveSpeed job ${providerJobId} was created but the video row was not saved. Refunding credits.`,
+        insertRes.status,
+      );
+      if (typeof videoId === "string" && videoId) {
+        chargedAmount = 0;
+        await failVideoAndRefundCredits(supabaseFetch, videoId, {
+          status: "failed",
+          pipeline_stage: "failed",
+          error_message: "Failed to save video",
+        });
       } else {
-        console.error(
-          `WaveSpeed job ${providerJobId} was created but the video row was not saved. Credits remain charged.`,
-          insertRes.status,
-        );
+        await releaseCharge(true);
       }
       return jsonResponse({ error: "Failed to save video" }, 500);
     }
+
+    chargedAmount = 0;
 
     return jsonResponse({
       video_id: videoId,

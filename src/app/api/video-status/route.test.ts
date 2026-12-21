@@ -513,4 +513,28 @@ describe("GET /api/video-status body swap voice", { concurrency: 1 }, () => {
     assert.equal((await second.json()).status, "failed");
     assert.equal(installed.calls.filter((call) => call.url.includes("refund_credits")).length, 1);
   });
+
+  test("native UGC refunds once when WaveSpeed polling fails", async () => {
+    const video: VideoRow = {
+      id: "video-1",
+      user_id: "user-1",
+      type: "native_ugc",
+      provider: "wavespeed",
+      pipeline_stage: "native_ugc",
+      status: "processing",
+      provider_job_id: "ws-ugc",
+      credits_charged: 64,
+      credits_refunded: false,
+      quality: "ultra",
+    };
+    const installed = mockStatus(video, {
+      wavespeed: { body: { data: { status: "failed", error: "muse rejected the clip" } } },
+    });
+    const first = await GET(statusRequest());
+    assert.deepEqual(await first.json(), { status: "failed", error_message: "muse rejected the clip" });
+    assert.equal(installed.calls.filter((call) => call.url.includes("refund_credits")).length, 1);
+    const second = await GET(statusRequest());
+    assert.equal((await second.json()).status, "failed");
+    assert.equal(installed.calls.filter((call) => call.url.includes("refund_credits")).length, 1);
+  });
 });

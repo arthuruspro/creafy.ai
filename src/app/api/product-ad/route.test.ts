@@ -53,16 +53,16 @@ function mockApi(overrides: {
       return {
         body: overrides.deduct ?? {
           success: true,
-          credits_used: 18,
+          credits_used: 9,
           credits_limit: 1000,
-          credits_remaining: 982,
+          credits_remaining: 991,
         },
       };
     }
     if (call.url.includes("/rpc/refund_credits")) {
       return { body: { success: true, credits_used: 0, credits_limit: 1000, credits_remaining: 1000 } };
     }
-    if (call.url.includes("/google/nano-banana-pro/edit")) {
+    if (call.url.includes("/google/nano-banana-3/edit")) {
       return {
         status: overrides.wavespeedStatus ?? 200,
         body: overrides.wavespeedBody ?? { data: { id: "ws-job-1" } },
@@ -126,10 +126,10 @@ describe("POST /api/product-ad", { concurrency: 1 }, () => {
     const body = await res.json();
     assert.equal(res.status, 402);
     assert.equal(body.error, "insufficient_credits");
-    assert.equal(body.credits_required, 18);
+    assert.equal(body.credits_required, 9);
     assert.equal(body.credits_remaining, 10);
     assert.equal(body.credits_limit, 1000);
-    assert.equal(installed.calls.some((call) => call.url.includes("nano-banana-pro")), false);
+    assert.equal(installed.calls.some((call) => call.url.includes("nano-banana-3")), false);
     assert.equal(installed.calls.some((call) => call.url.includes("refund_credits")), false);
   });
 
@@ -141,7 +141,7 @@ describe("POST /api/product-ad", { concurrency: 1 }, () => {
     assert.equal(installed.calls.some((call) => call.url.includes("deduct_credits")), false);
   });
 
-  test("charges 13 + estimated seconds * 5 and submits the composite", async () => {
+  test("charges 4 + estimated seconds * 5 and submits the composite", async () => {
     const installed = mockApi();
     const res = await POST(post({ ...validBody, script: `  ${"a".repeat(15)}  ` }));
     const body = await res.json();
@@ -151,16 +151,17 @@ describe("POST /api/product-ad", { concurrency: 1 }, () => {
       video_id: "video-1",
       status: "processing",
       pipeline_stage: "generating_composite",
-      credits_charged: 18,
-      credits_remaining: 982,
+      quality: "standard",
+      credits_charged: 9,
+      credits_remaining: 991,
       credits_limit: 1000,
     });
 
     const deduct = installed.calls.find((call) => call.url.includes("deduct_credits"));
-    assert.deepEqual(deduct?.body, { p_user_id: USER, p_amount: 18 });
+    assert.deepEqual(deduct?.body, { p_user_id: USER, p_amount: 9 });
 
-    const wavespeed = installed.calls.find((call) => call.url.includes("nano-banana-pro/edit"));
-    assert.equal(wavespeed?.url, "https://api.wavespeed.ai/api/v3/google/nano-banana-pro/edit");
+    const wavespeed = installed.calls.find((call) => call.url.includes("nano-banana-3/edit"));
+    assert.equal(wavespeed?.url, "https://api.wavespeed.ai/api/v3/google/nano-banana-3/edit");
     assert.equal(wavespeed?.headers.authorization, "Bearer wavespeed-test-key");
     const submitted = wavespeed?.body as { images: string[]; prompt: string; aspect_ratio: string; resolution: string };
     assert.deepEqual(submitted.images, [
@@ -186,28 +187,51 @@ describe("POST /api/product-ad", { concurrency: 1 }, () => {
       provider_voice_id: "voice_123",
       face_image_path: PERSON,
       duration_seconds: 1,
-      credits_charged: 18,
-      estimated_cost_usd: 0.176,
+      credits_charged: 9,
+      estimated_cost_usd: 0.0896,
       credits_refunded: false,
+      quality: "standard",
     });
   });
 
-  test("a 450 character script is 30 seconds, 163 credits, and US$ 1.626", async () => {
+  test("a 450 character script is 30 seconds, 154 credits, and US$ 1.5396", async () => {
     const installed = mockApi({
-      deduct: { success: true, credits_used: 163, credits_limit: 1000, credits_remaining: 837 },
+      deduct: { success: true, credits_used: 154, credits_limit: 1000, credits_remaining: 846 },
     });
     const res = await POST(post({ ...validBody, script: "a".repeat(450), scene_preset: "desk" }));
     const body = await res.json();
-    assert.equal(body.credits_charged, 163);
+    assert.equal(body.credits_charged, 154);
     const deduct = installed.calls.find((call) => call.url.includes("deduct_credits"));
-    assert.equal((deduct?.body as { p_amount: number }).p_amount, 163);
+    assert.equal((deduct?.body as { p_amount: number }).p_amount, 154);
     const insert = installed.calls.find((call) => call.method === "POST" && call.url.endsWith("/rest/v1/videos"));
     const row = insert?.body as { duration_seconds: number; credits_charged: number; estimated_cost_usd: number };
     assert.equal(row.duration_seconds, 30);
-    assert.equal(row.credits_charged, 163);
-    assert.equal(row.estimated_cost_usd, 1.626);
-    const prompt = (installed.calls.find((call) => call.url.includes("nano-banana-pro"))?.body as { prompt: string }).prompt;
+    assert.equal(row.credits_charged, 154);
+    assert.equal(row.estimated_cost_usd, 1.5396);
+    const prompt = (installed.calls.find((call) => call.url.includes("nano-banana-3"))?.body as { prompt: string }).prompt;
     assert.match(prompt, /desk/);
+  });
+
+  test("ultra rejects a script longer than 30 seconds and bills 4 + 8/s", async () => {
+    mockApi();
+    const tooLong = await POST(post({ ...validBody, quality: "ultra", script: "a".repeat(451), voice_id: undefined }));
+    assert.equal(tooLong.status, 400);
+    assert.match((await tooLong.json()).error, /30 seconds/);
+
+    const installed = mockApi({
+      deduct: { success: true, credits_used: 36, credits_limit: 1000, credits_remaining: 964 },
+    });
+    const res = await POST(post({ ...validBody, quality: "ultra", voice_id: undefined }));
+    const body = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(body.credits_charged, 36);
+    assert.equal(body.quality, "ultra");
+    const insert = installed.calls.find((call) => call.method === "POST" && call.url.endsWith("/rest/v1/videos"));
+    const row = insert?.body as { duration_seconds: number; credits_charged: number; estimated_cost_usd: number; quality: string };
+    assert.equal(row.duration_seconds, 4);
+    assert.equal(row.credits_charged, 36);
+    assert.equal(row.estimated_cost_usd, 0.3596);
+    assert.equal(row.quality, "ultra");
   });
 
   test("an avatar URL is the first image and a custom prompt is appended", async () => {
@@ -221,8 +245,8 @@ describe("POST /api/product-ad", { concurrency: 1 }, () => {
       custom_prompt: "  golden hour  ",
     }));
     assert.equal(res.status, 200);
-    assert.equal((await res.json()).credits_charged, 23);
-    const wavespeed = installed.calls.find((call) => call.url.includes("nano-banana-pro"));
+    assert.equal((await res.json()).credits_charged, 14);
+    const wavespeed = installed.calls.find((call) => call.url.includes("nano-banana-3"));
     const submitted = wavespeed?.body as { images: string[]; prompt: string };
     assert.deepEqual(submitted.images, [AVATAR, `https://cdn.example.test/${PRODUCT}`]);
     assert.match(submitted.prompt, /selfie/);
@@ -231,7 +255,7 @@ describe("POST /api/product-ad", { concurrency: 1 }, () => {
     const row = insert?.body as { face_image_path: string | null; duration_seconds: number; estimated_cost_usd: number };
     assert.equal(row.face_image_path, null);
     assert.equal(row.duration_seconds, 2);
-    assert.equal(row.estimated_cost_usd, 0.226);
+    assert.equal(row.estimated_cost_usd, 0.1396);
   });
 
   test("refunds the full charge when WaveSpeed does not create a job", async () => {
@@ -239,7 +263,7 @@ describe("POST /api/product-ad", { concurrency: 1 }, () => {
     const res = await POST(post(validBody));
     assert.equal(res.status, 502);
     const refund = installed.calls.find((call) => call.url.includes("refund_credits"));
-    assert.deepEqual(refund?.body, { p_user_id: USER, p_amount: 18 });
+    assert.deepEqual(refund?.body, { p_user_id: USER, p_amount: 9 });
     assert.equal(installed.calls.some((call) => call.url.endsWith("/rest/v1/videos")), false);
   });
 
@@ -249,7 +273,7 @@ describe("POST /api/product-ad", { concurrency: 1 }, () => {
     assert.equal(res.status, 500);
     assert.equal((await res.json()).error, "Failed to save video");
     const refund = installed.calls.find((call) => call.url.includes("refund_credits"));
-    assert.deepEqual(refund?.body, { p_user_id: USER, p_amount: 18 });
+    assert.deepEqual(refund?.body, { p_user_id: USER, p_amount: 9 });
   });
 
   test("OPTIONS allows the app origin", async () => {
