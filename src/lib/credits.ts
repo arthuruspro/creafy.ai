@@ -6,18 +6,26 @@
   Optional voice swap adds WaveSpeed elevenlabs/voice-changer (US$ 0.004/s)
   and LatentSync (wavespeed-ai/latentsync, US$ 0.01/s, whole seconds, minimum 3s).
   Face + voice + lip sync is US$ 0.024/s above 3 seconds, max 5 minutes.
-  Body Swap (WaveSpeedAI wavespeed-ai/flash-swap, 720p) stays 12 credits per second.
-  Real API cost is US$ 0.04/s, duration rounded up, minimum 3 billed seconds (10s = US$ 0.40).
+  Body Swap Standard (WaveSpeedAI wavespeed-ai/flash-swap, 720p) stays 12 credits per second.
+    Real API cost is US$ 0.04/s, duration rounded up, minimum 3 billed seconds (10s = US$ 0.40).
+  Body Swap Ultra (meta/muse-video-2/video-edit) is 16 credits per second (US$ 0.16/s), 4–30s.
   Body + voice + lip sync real cost is US$ 0.054/s above 3 seconds. Lip sync is still at least 3 credits.
   Credits for voice stay Body Swap credits + ceil(seconds × 0.4) + max(3, seconds).
-  Talking Photo (HeyGen Avatar 6 Turbo 1080p) is 5 credits per second (US$ 0.05/s).
+  Talking Photo Standard (HeyGen Avatar 6 Turbo 1080p) is 5 credits per second (US$ 0.05/s).
+  Talking Photo Ultra (bytedance/omni-human-2.0) is 10 credits per second (US$ 0.10/s), minimum 4s.
+    Script-to-speech uses elevenlabs/eleven-v4-turbo at US$ 0.04 / 1,000 characters.
   Talking Photo seconds are estimated at ~15 characters of script per second.
-  Product Ad is one WaveSpeed google/nano-banana-pro/edit image (US$ 0.126 = 13 credits)
-  plus Talking Photo seconds (US$ 0.05/s = 5 credits/s).
+  Product Ad is one WaveSpeed google/nano-banana-3/edit image at 1k with 2 references
+    (US$ 0.036 + 2 × US$ 0.0018 = US$ 0.0396 = 4 credits)
+    plus Standard Talking Photo seconds (US$ 0.05/s = 5 credits/s)
+    or Ultra Muse Video 2 seconds (US$ 0.08/s = 8 credits/s, 4–30s).
+  Native AI UGC (meta/muse-video-2) is 8 credits per second (US$ 0.08/s), 4–30s.
   Video Translator (HeyGen Video Translate v3 precision) is US$ 0.025/s.
   Credits are Math.max(1, Math.ceil(duration × 2.5)). The saved cost is the real
   API price, duration × US$ 0.025, which is not always equal to credits × US$ 0.01.
 */
+
+import type { GenerationQuality } from "./generation-quality";
 
 export const PRO_CREDITS_LIMIT = 1000;
 export const CREDIT_USD = 0.01;
@@ -33,14 +41,30 @@ export const BODY_SWAP_CREDITS_PER_SECOND = 12;
 export const TALKING_PHOTO_CREDITS_PER_SECOND = 5;
 export const TALKING_PHOTO_CHARS_PER_SECOND = 15;
 export const TALKING_PHOTO_USD_PER_SECOND = TALKING_PHOTO_CREDITS_PER_SECOND * CREDIT_USD;
+export const TALKING_PHOTO_ULTRA_CREDITS_PER_SECOND = 10;
+export const TALKING_PHOTO_ULTRA_USD_PER_SECOND = 0.1;
+export const TALKING_PHOTO_ULTRA_MIN_SECONDS = 4;
+export const TTS_USD_PER_THOUSAND_CHARS = 0.04;
 // Flash Swap 720p is US$ 0.04/s. Credits stay 12/s, so this is no longer credits × US$ 0.01.
 export const BODY_SWAP_USD_PER_SECOND = 0.04;
 export const BODY_SWAP_MIN_BILLED_SECONDS = 3;
 export const BODY_AND_VOICE_USD_PER_SECOND = BODY_SWAP_USD_PER_SECOND + VOICE_CHANGER_USD_PER_SECOND + LIP_SYNC_USD_PER_SECOND;
+export const BODY_SWAP_ULTRA_CREDITS_PER_SECOND = 16;
+export const BODY_SWAP_ULTRA_USD_PER_SECOND = 0.16;
 
-// google/nano-banana-pro/edit at 1k is US$ 0.126. 1 credit is US$ 0.01, so the image is 13 credits.
-export const PRODUCT_AD_COMPOSITE_USD = 0.126;
-export const PRODUCT_AD_COMPOSITE_CREDITS = 13;
+// google/nano-banana-3/edit at 1k is US$ 0.036 plus US$ 0.0018 per reference image.
+export const NANO_BANANA_3_USD_1K = 0.036;
+export const NANO_BANANA_3_USD_PER_REF = 0.0018;
+export const PRODUCT_AD_REFERENCE_COUNT = 2;
+export const PRODUCT_AD_COMPOSITE_USD = Number(
+  (NANO_BANANA_3_USD_1K + PRODUCT_AD_REFERENCE_COUNT * NANO_BANANA_3_USD_PER_REF).toFixed(4),
+);
+export const PRODUCT_AD_COMPOSITE_CREDITS = 4;
+
+export const MUSE_VIDEO_CREDITS_PER_SECOND = 8;
+export const MUSE_VIDEO_USD_PER_SECOND = 0.08;
+export const MIN_MUSE_VIDEO_SECONDS = 4;
+export const MAX_MUSE_VIDEO_SECONDS = 30;
 
 export const MIN_FACE_SWAP_SECONDS = 3;
 export const MAX_FACE_SWAP_SECONDS = 600;
@@ -115,9 +139,18 @@ export function faceSwapWithVoiceCostUsd(durationSeconds: number): number {
   return voiceAndLipSyncCostUsd(FACE_SWAP_USD_PER_SECOND, durationSeconds);
 }
 
-export function bodySwapDurationError(durationSeconds: unknown): string | null {
+export function bodySwapDurationError(durationSeconds: unknown, quality: GenerationQuality = "standard"): string | null {
   if (typeof durationSeconds !== "number" || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
     return "duration_seconds is required";
+  }
+  if (quality === "ultra") {
+    if (durationSeconds > MAX_MUSE_VIDEO_SECONDS) {
+      return "Ultra Realism Body Swap videos must be 30 seconds or shorter";
+    }
+    if (durationSeconds < MIN_MUSE_VIDEO_SECONDS) {
+      return "Ultra Realism Body Swap videos must be between 4 and 30 seconds";
+    }
+    return null;
   }
   if (durationSeconds < MIN_BODY_SWAP_SECONDS || durationSeconds > MAX_BODY_SWAP_SECONDS) {
     return "Videos must be between 1 second and 2 minutes";
@@ -126,7 +159,10 @@ export function bodySwapDurationError(durationSeconds: unknown): string | null {
 }
 
 // Credits stay 12 per rounded-up second, 1s minimum. The API bills at least 3 seconds.
-export function bodySwapCredits(durationSeconds: number): number {
+export function bodySwapCredits(durationSeconds: number, quality: GenerationQuality = "standard"): number {
+  if (quality === "ultra") {
+    return museVideoBilledSeconds(durationSeconds) * BODY_SWAP_ULTRA_CREDITS_PER_SECOND;
+  }
   return Math.max(1, Math.ceil(durationSeconds)) * BODY_SWAP_CREDITS_PER_SECOND;
 }
 
@@ -135,7 +171,10 @@ export function bodySwapBilledSeconds(durationSeconds: number): number {
   return Math.max(BODY_SWAP_MIN_BILLED_SECONDS, Math.ceil(durationSeconds));
 }
 
-export function bodySwapCostUsd(durationSeconds: number): number {
+export function bodySwapCostUsd(durationSeconds: number, quality: GenerationQuality = "standard"): number {
+  if (quality === "ultra") {
+    return Number((museVideoBilledSeconds(durationSeconds) * BODY_SWAP_ULTRA_USD_PER_SECOND).toFixed(4));
+  }
   return Number((bodySwapBilledSeconds(durationSeconds) * BODY_SWAP_USD_PER_SECOND).toFixed(4));
 }
 
@@ -160,12 +199,49 @@ export function talkingPhotoSecondsFromScript(script: string): number {
   return Math.max(1, Math.ceil(charCount / TALKING_PHOTO_CHARS_PER_SECOND));
 }
 
-export function talkingPhotoCreditsFromScript(script: string): number {
-  return talkingPhotoSecondsFromScript(script) * TALKING_PHOTO_CREDITS_PER_SECOND;
+export function talkingPhotoCreditsFromScript(script: string, quality: GenerationQuality = "standard"): number {
+  return talkingPhotoCreditsFromDuration(talkingPhotoSecondsFromScript(script), quality, quality === "ultra" ? script : "");
 }
 
-export function talkingPhotoCreditsFromDuration(durationSeconds: number): number {
+export function talkingPhotoUltraBilledSeconds(durationSeconds: number): number {
+  return Math.max(TALKING_PHOTO_ULTRA_MIN_SECONDS, Math.ceil(durationSeconds));
+}
+
+export function ttsCostUsd(script: string): number {
+  const chars = script.trim().length;
+  if (chars <= 0) return 0;
+  return Number(((chars / 1000) * TTS_USD_PER_THOUSAND_CHARS).toFixed(4));
+}
+
+// US$ 0.04 / 1,000 characters = 0.004 credit/character, rounded up, minimum 1 when TTS runs.
+export function ttsCredits(script: string): number {
+  const chars = script.trim().length;
+  if (chars <= 0) return 0;
+  return Math.max(1, Math.ceil(chars * 0.004));
+}
+
+export function talkingPhotoCreditsFromDuration(
+  durationSeconds: number,
+  quality: GenerationQuality = "standard",
+  ttsScript = "",
+): number {
+  if (quality === "ultra") {
+    return talkingPhotoUltraBilledSeconds(durationSeconds) * TALKING_PHOTO_ULTRA_CREDITS_PER_SECOND + ttsCredits(ttsScript);
+  }
   return Math.ceil(durationSeconds) * TALKING_PHOTO_CREDITS_PER_SECOND;
+}
+
+export function talkingPhotoCostUsd(
+  durationSeconds: number,
+  quality: GenerationQuality = "standard",
+  ttsScript = "",
+): number {
+  if (quality === "ultra") {
+    return Number((
+      talkingPhotoUltraBilledSeconds(durationSeconds) * TALKING_PHOTO_ULTRA_USD_PER_SECOND + ttsCostUsd(ttsScript)
+    ).toFixed(4));
+  }
+  return Number((Math.ceil(durationSeconds) * TALKING_PHOTO_USD_PER_SECOND).toFixed(4));
 }
 
 // Same script estimate as Talking Photo: at least 1 second, then 15 characters per second.
@@ -173,18 +249,67 @@ export function productAdSecondsFromScript(script: string): number {
   return talkingPhotoSecondsFromScript(script);
 }
 
-export function productAdCreditsFromSeconds(estSeconds: number): number {
-  return PRODUCT_AD_COMPOSITE_CREDITS + Math.max(1, Math.ceil(estSeconds)) * TALKING_PHOTO_CREDITS_PER_SECOND;
+export function museVideoDurationError(durationSeconds: unknown): string | null {
+  if (typeof durationSeconds !== "number" || !Number.isFinite(durationSeconds)) {
+    return "duration_seconds is required";
+  }
+  if (!Number.isInteger(durationSeconds) || durationSeconds < MIN_MUSE_VIDEO_SECONDS || durationSeconds > MAX_MUSE_VIDEO_SECONDS) {
+    return "Videos must be between 4 and 30 seconds";
+  }
+  return null;
 }
 
-export function productAdCreditsFromScript(script: string): number {
-  return productAdCreditsFromSeconds(productAdSecondsFromScript(script));
+export function museVideoBilledSeconds(durationSeconds: number): number {
+  return Math.min(MAX_MUSE_VIDEO_SECONDS, Math.max(MIN_MUSE_VIDEO_SECONDS, Math.ceil(durationSeconds)));
 }
 
-// Real API cost, not the credit price. 13 credits cover a US$ 0.126 image.
-export function productAdCostUsd(estSeconds: number): number {
+export function museVideoCredits(durationSeconds: number): number {
+  return museVideoBilledSeconds(durationSeconds) * MUSE_VIDEO_CREDITS_PER_SECOND;
+}
+
+export function museVideoCostUsd(durationSeconds: number): number {
+  return Number((museVideoBilledSeconds(durationSeconds) * MUSE_VIDEO_USD_PER_SECOND).toFixed(4));
+}
+
+export function nativeUgcCredits(durationSeconds: number): number {
+  return museVideoCredits(durationSeconds);
+}
+
+export function nativeUgcCostUsd(durationSeconds: number): number {
+  return museVideoCostUsd(durationSeconds);
+}
+
+export function productAdDurationError(script: string, quality: GenerationQuality = "standard"): string | null {
+  if (quality !== "ultra") return null;
+  const seconds = productAdSecondsFromScript(script);
+  if (seconds > MAX_MUSE_VIDEO_SECONDS) {
+    return "Ultra Realism Product Ad scripts must fit in 30 seconds (about 450 characters)";
+  }
+  return null;
+}
+
+export function productAdBilledSeconds(estSeconds: number, quality: GenerationQuality = "standard"): number {
   const seconds = Math.max(1, Math.ceil(estSeconds));
-  return Number((PRODUCT_AD_COMPOSITE_USD + seconds * TALKING_PHOTO_USD_PER_SECOND).toFixed(4));
+  return quality === "ultra" ? museVideoBilledSeconds(seconds) : seconds;
+}
+
+export function productAdCreditsFromSeconds(estSeconds: number, quality: GenerationQuality = "standard"): number {
+  const seconds = productAdBilledSeconds(estSeconds, quality);
+  const videoCredits = quality === "ultra"
+    ? seconds * MUSE_VIDEO_CREDITS_PER_SECOND
+    : seconds * TALKING_PHOTO_CREDITS_PER_SECOND;
+  return PRODUCT_AD_COMPOSITE_CREDITS + videoCredits;
+}
+
+export function productAdCreditsFromScript(script: string, quality: GenerationQuality = "standard"): number {
+  return productAdCreditsFromSeconds(productAdSecondsFromScript(script), quality);
+}
+
+// Real API cost, not the credit price. 4 credits cover a US$ 0.0396 image.
+export function productAdCostUsd(estSeconds: number, quality: GenerationQuality = "standard"): number {
+  const seconds = productAdBilledSeconds(estSeconds, quality);
+  const videoUsd = quality === "ultra" ? MUSE_VIDEO_USD_PER_SECOND : TALKING_PHOTO_USD_PER_SECOND;
+  return Number((PRODUCT_AD_COMPOSITE_USD + seconds * videoUsd).toFixed(4));
 }
 
 export function videoTranslateDurationError(durationSeconds: unknown): string | null {
@@ -208,6 +333,129 @@ export function videoTranslateCostUsd(durationSeconds: number): number {
 
 export function creditsToUsd(credits: number): number {
   return Number((credits * CREDIT_USD).toFixed(4));
+}
+
+export type CreditQuoteInput = {
+  feature: string;
+  quality?: GenerationQuality;
+  script?: string;
+  duration_seconds?: number;
+  voice_swap_enabled?: boolean;
+  audio_uploaded?: boolean;
+};
+
+export type CreditQuote = {
+  feature: string;
+  quality: GenerationQuality;
+  billed_seconds: number;
+  credits_required: number;
+  estimated_cost_usd: number;
+};
+
+export function quoteCredits(input: CreditQuoteInput): CreditQuote | { error: string } {
+  const quality = input.quality === "ultra" ? "ultra" : "standard";
+  const feature = input.feature.trim().toLowerCase();
+  const script = typeof input.script === "string" ? input.script : "";
+  const duration = input.duration_seconds;
+
+  if (feature === "talking_photo") {
+    const seconds = typeof duration === "number" && Number.isFinite(duration) && duration > 0
+      ? duration
+      : script.trim()
+        ? talkingPhotoSecondsFromScript(script)
+        : null;
+    if (seconds == null) return { error: "script or duration_seconds is required" };
+    const ttsScript = quality === "ultra" && input.audio_uploaded !== true ? script : "";
+    if (quality === "ultra" && input.audio_uploaded !== true && !script.trim()) {
+      return { error: "script is required when audio is not uploaded" };
+    }
+    return {
+      feature,
+      quality,
+      billed_seconds: quality === "ultra" ? talkingPhotoUltraBilledSeconds(seconds) : Math.ceil(seconds),
+      credits_required: talkingPhotoCreditsFromDuration(seconds, quality, ttsScript),
+      estimated_cost_usd: talkingPhotoCostUsd(seconds, quality, ttsScript),
+    };
+  }
+
+  if (feature === "product_ad") {
+    if (!script.trim()) return { error: "script is required" };
+    const durationError = productAdDurationError(script, quality);
+    if (durationError) return { error: durationError };
+    const seconds = productAdSecondsFromScript(script);
+    return {
+      feature,
+      quality,
+      billed_seconds: productAdBilledSeconds(seconds, quality),
+      credits_required: productAdCreditsFromScript(script, quality),
+      estimated_cost_usd: productAdCostUsd(seconds, quality),
+    };
+  }
+
+  if (feature === "body_swap") {
+    const durationError = bodySwapDurationError(duration, quality);
+    if (durationError) return { error: durationError };
+    const seconds = duration as number;
+    if (quality === "ultra") {
+      return {
+        feature,
+        quality,
+        billed_seconds: museVideoBilledSeconds(seconds),
+        credits_required: bodySwapCredits(seconds, "ultra"),
+        estimated_cost_usd: bodySwapCostUsd(seconds, "ultra"),
+      };
+    }
+    const withVoice = input.voice_swap_enabled === true;
+    return {
+      feature,
+      quality,
+      billed_seconds: Math.max(1, Math.ceil(seconds)),
+      credits_required: withVoice ? bodySwapWithVoiceCredits(seconds) : bodySwapCredits(seconds),
+      estimated_cost_usd: withVoice ? bodySwapWithVoiceCostUsd(seconds) : bodySwapCostUsd(seconds),
+    };
+  }
+
+  if (feature === "native_ugc") {
+    const durationError = museVideoDurationError(duration);
+    if (durationError) return { error: durationError };
+    const seconds = duration as number;
+    return {
+      feature,
+      quality: "ultra",
+      billed_seconds: seconds,
+      credits_required: nativeUgcCredits(seconds),
+      estimated_cost_usd: nativeUgcCostUsd(seconds),
+    };
+  }
+
+  if (feature === "face_swap") {
+    const withVoice = input.voice_swap_enabled === true;
+    const durationError = withVoice ? faceSwapWithVoiceDurationError(duration) : faceSwapDurationError(duration);
+    if (durationError) return { error: durationError };
+    const seconds = duration as number;
+    return {
+      feature,
+      quality: "standard",
+      billed_seconds: Math.ceil(seconds),
+      credits_required: withVoice ? faceSwapWithVoiceCredits(seconds) : faceSwapCredits(seconds),
+      estimated_cost_usd: withVoice ? faceSwapWithVoiceCostUsd(seconds) : creditsToUsd(faceSwapCredits(seconds)),
+    };
+  }
+
+  if (feature === "video_translate") {
+    const durationError = videoTranslateDurationError(duration);
+    if (durationError) return { error: durationError };
+    const seconds = duration as number;
+    return {
+      feature,
+      quality: "standard",
+      billed_seconds: Math.ceil(seconds),
+      credits_required: videoTranslateCredits(seconds),
+      estimated_cost_usd: videoTranslateCostUsd(seconds),
+    };
+  }
+
+  return { error: "feature must be talking_photo, product_ad, body_swap, native_ugc, face_swap, or video_translate" };
 }
 
 export function insufficientCreditsPayload(creditsRequired: number, balance: CreditBalance) {

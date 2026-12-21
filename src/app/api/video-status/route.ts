@@ -5,7 +5,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { failVideoAndRefundCredits } from "../../../lib/credit-ledger";
 import { TALKING_PHOTO_USD_PER_SECOND } from "../../../lib/credits";
 import { extractAudioMp3 } from "../../../lib/ffmpeg-media";
+import { isUltraQuality } from "../../../lib/generation-quality";
 import { advanceVoiceSwap, type PolledJob } from "../../../lib/voice-swap-pipeline";
+import { submitWaveSpeedJob, wavespeedErrorMessage } from "../../../lib/wavespeed";
 
 /*
   Video Status — polls o provider do vídeo e atualiza Supabase.
@@ -351,6 +353,83 @@ async function failProductAd(videoId: string, errorMsg: string, fallbackStage: s
   return jsonResponse({ status: "failed", error_message: errorMsg });
 }
 
+async function claimProductAdStage(videoId: string, fromStage: string, compositeImageUrl: string, nextStage: string): Promise<"claimed" | "lost" | "error"> {
+  const patchRes = await supabaseFetch(
+    `/rest/v1/videos?id=eq.${encodeURIComponent(videoId)}&pipeline_stage=eq.${encodeURIComponent(fromStage)}`,
+    {
+      method: "PATCH",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({
+        pipeline_stage: nextStage,
+        thumbnail_url: compositeImageUrl,
+        face_swapped_video_url: compositeImageUrl,
+      }),
+    },
+  );
+  if (!patchRes.ok) {
+    console.error("Failed to claim product ad stage:", videoId, patchRes.status);
+    return "error";
+  }
+  const rows = rowsFrom(await patchRes.json().catch(() => null));
+  return rows.length > 0 ? "claimed" : "lost";
+}
+
+function productAdMusePrompt(script: string): string {
+  const spoken = script.replace(/"/g, "'");
+  return `Photorealistic UGC video, vertical 9:16. The person in the image presents the product to the camera, casual smartphone framing, natural lighting. They look at the camera and say: "${spoken}"`;
+}
+
+async function submitProductAdMuse(videoId: string, video: any, compositeImageUrl: string) {
+  const script = typeof video.script === "string" ? video.script.trim() : "";
+  const duration = typeof video.duration_seconds === "number" ? video.duration_seconds : 4;
+  if (!script || !isHttpsUrl(compositeImageUrl)) {
+    return failProductAd(videoId, "Product ad could not start the talking video", "submitting_muse_video");
+  }
+  if (!WAVESPEED_API_KEY) {
+    console.error("Missing WAVESPEED_API_KEY for product ad ultra");
+    return jsonResponse({ error: "Server error" }, 500);
+  }
+
+  const submitted = await submitWaveSpeedJob(WAVESPEED_API_KEY, "meta/muse-video-2/image-to-video", {
+    image: compositeImageUrl,
+    prompt: productAdMusePrompt(script),
+    duration: Math.min(30, Math.max(4, Math.ceil(duration))),
+    aspect_ratio: "9:16",
+  });
+  if (!submitted.ok) {
+    const errorMsg = wavespeedErrorMessage(submitted.body, submitted.status) || "Product ad video submit failed";
+    console.error("WaveSpeed product ad ultra submit failed:", errorMsg);
+    return failProductAd(videoId, errorMsg, "submitting_muse_video");
+  }
+
+  let saved = false;
+  for (let attempt = 0; attempt < 2 && !saved; attempt++) {
+    const patchRes = await supabaseFetch(
+      `/rest/v1/videos?id=eq.${encodeURIComponent(videoId)}&pipeline_stage=eq.submitting_muse_video`,
+      {
+        method: "PATCH",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({
+          provider: "wavespeed",
+          provider_job_id: submitted.jobId,
+          pipeline_stage: "generating_video",
+        }),
+      },
+    );
+    saved = patchRes.ok && rowsFrom(await patchRes.json().catch(() => null)).length > 0;
+  }
+  if (!saved) {
+    console.error(`WaveSpeed product ad ${submitted.jobId} was created but the video row was not updated`, videoId);
+    return productAdProcessing("submitting_muse_video", compositeImageUrl);
+  }
+
+  return jsonResponse({
+    status: "processing",
+    pipeline_stage: "generating_video",
+    thumbnail_url: compositeImageUrl,
+  });
+}
+
 async function submitProductAdHeyGen(videoId: string, video: any, compositeImageUrl: string) {
   const script = typeof video.script === "string" ? video.script.trim() : "";
   const voiceId = typeof video.provider_voice_id === "string" ? video.provider_voice_id.trim() : "";
@@ -458,6 +537,13 @@ async function pollProductAdComposite(videoId: string, video: any) {
       console.error("Missing HEYGEN_API_KEY for product ad");
       return jsonResponse({ error: "Server error" }, 500);
     }
+    if (isUltraQuality(video.quality)) {
+      const claim = await claimProductAdStage(videoId, "generating_composite", compositeImageUrl, "submitting_muse_video");
+      if (claim !== "claimed") {
+        return productAdProcessing(claim === "lost" ? "submitting_muse_video" : "generating_composite", compositeImageUrl);
+      }
+      return submitProductAdMuse(videoId, video, compositeImageUrl);
+    }
     const claim = await claimProductAdComposite(videoId, compositeImageUrl);
     if (claim !== "claimed") {
       return productAdProcessing(claim === "lost" ? "submitting_video" : "generating_composite", compositeImageUrl);
@@ -546,7 +632,9 @@ async function handleProductAdVideo(videoId: string, video: any) {
   }
 
   if (video.pipeline_stage === "generating_video") {
-    return pollProductAdHeyGen(videoId, video);
+    return isUltraQuality(video.quality)
+      ? pollWaveSpeedOutput(videoId, video, "Product ad")
+      : pollProductAdHeyGen(videoId, video);
   }
   if (video.pipeline_stage === "generating_composite") {
     return pollProductAdComposite(videoId, video);
@@ -645,12 +733,186 @@ async function handleVideoTranslate(videoId: string, video: any) {
   return videoTranslateProcessing();
 }
 
+async function pollWaveSpeedOutput(videoId: string, video: any, product: string) {
+  const thumbnailUrl = typeof video.thumbnail_url === "string" ? video.thumbnail_url : null;
+  if (!video.provider_job_id) {
+    return jsonResponse({ status: "processing", pipeline_stage: video.pipeline_stage, thumbnail_url: thumbnailUrl });
+  }
+  if (!WAVESPEED_API_KEY) {
+    console.error("Missing WAVESPEED_API_KEY for video-status");
+    return jsonResponse({ error: "Server error" }, 500);
+  }
+
+  const polled = await pollWaveSpeedJob(video.provider_job_id, product);
+  if (!polled.ok) {
+    return jsonResponse({ status: "processing", pipeline_stage: video.pipeline_stage, thumbnail_url: thumbnailUrl });
+  }
+
+  if (polled.status === "completed" || polled.status === "succeeded") {
+    if (!polled.outputUrl) {
+      const errorMsg = `${product} completed without an output URL`;
+      const saved = await failVideoAndRefundCredits(supabaseFetch, videoId, {
+        status: "failed",
+        pipeline_stage: "failed",
+        error_message: errorMsg,
+      });
+      if (!saved) return jsonResponse({ status: "processing", pipeline_stage: video.pipeline_stage });
+      return jsonResponse({ status: "failed", error_message: errorMsg });
+    }
+    const saved = await updateVideo(videoId, {
+      status: "completed",
+      pipeline_stage: "completed",
+      video_url: polled.outputUrl,
+      completed_at: new Date().toISOString(),
+    });
+    if (!saved) return jsonResponse({ status: "processing", pipeline_stage: video.pipeline_stage, thumbnail_url: thumbnailUrl });
+    return jsonResponse({
+      status: "completed",
+      pipeline_stage: "completed",
+      video_url: polled.outputUrl,
+      thumbnail_url: thumbnailUrl,
+      duration_seconds: video.duration_seconds,
+    });
+  }
+
+  if (WAVESPEED_FAILURE_STATUSES.has(polled.status)) {
+    const saved = await failVideoAndRefundCredits(supabaseFetch, videoId, {
+      status: "failed",
+      pipeline_stage: "failed",
+      error_message: polled.errorMessage,
+    });
+    if (!saved) return jsonResponse({ status: "processing", pipeline_stage: video.pipeline_stage });
+    return jsonResponse({ status: "failed", error_message: polled.errorMessage });
+  }
+
+  return jsonResponse({ status: "processing", pipeline_stage: video.pipeline_stage, thumbnail_url: thumbnailUrl });
+}
+
+async function talkingPhotoImageUrl(video: any): Promise<string | null> {
+  if (typeof video.face_image_path === "string" && video.face_image_path) {
+    return createSignedReadUrl(video.face_image_path, 60 * 60);
+  }
+  if (typeof video.thumbnail_url === "string" && isHttpsUrl(video.thumbnail_url)) return video.thumbnail_url;
+  return null;
+}
+
+async function handleTalkingPhotoUltra(videoId: string, video: any) {
+  if (video.status !== "processing") {
+    await refundSettledFailure(videoId, video);
+    return jsonResponse({
+      status: video.status,
+      pipeline_stage: video.pipeline_stage,
+      video_url: video.video_url,
+      thumbnail_url: video.thumbnail_url,
+      duration_seconds: video.duration_seconds,
+      ...(video.status === "failed" ? { error_message: video.error_message } : {}),
+    });
+  }
+
+  if (video.pipeline_stage === "generating_tts") {
+    if (!video.provider_job_id) {
+      return jsonResponse({ status: "processing", pipeline_stage: "generating_tts" });
+    }
+    const polled = await pollWaveSpeedJob(video.provider_job_id, "Talking photo speech");
+    if (!polled.ok) return jsonResponse({ status: "processing", pipeline_stage: "generating_tts" });
+    if (WAVESPEED_FAILURE_STATUSES.has(polled.status)) {
+      const saved = await failVideoAndRefundCredits(supabaseFetch, videoId, {
+        status: "failed",
+        pipeline_stage: "failed",
+        error_message: polled.errorMessage,
+      });
+      if (!saved) return jsonResponse({ status: "processing", pipeline_stage: "generating_tts" });
+      return jsonResponse({ status: "failed", error_message: polled.errorMessage });
+    }
+    if (polled.status !== "completed" && polled.status !== "succeeded") {
+      return jsonResponse({ status: "processing", pipeline_stage: "generating_tts" });
+    }
+    if (!polled.outputUrl) {
+      const errorMsg = "Talking photo speech completed without an audio URL";
+      const saved = await failVideoAndRefundCredits(supabaseFetch, videoId, {
+        status: "failed",
+        pipeline_stage: "failed",
+        error_message: errorMsg,
+      });
+      if (!saved) return jsonResponse({ status: "processing", pipeline_stage: "generating_tts" });
+      return jsonResponse({ status: "failed", error_message: errorMsg });
+    }
+
+    const claimRes = await supabaseFetch(
+      `/rest/v1/videos?id=eq.${encodeURIComponent(videoId)}&pipeline_stage=eq.generating_tts`,
+      {
+        method: "PATCH",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ pipeline_stage: "submitting_omnihuman" }),
+      },
+    );
+    const claimed = claimRes.ok && rowsFrom(await claimRes.json().catch(() => null)).length > 0;
+    if (!claimed) return jsonResponse({ status: "processing", pipeline_stage: "submitting_omnihuman" });
+
+    const imageUrl = await talkingPhotoImageUrl(video);
+    if (!imageUrl || !isHttpsUrl(imageUrl) || !WAVESPEED_API_KEY) {
+      const errorMsg = "Talking photo could not start the ultra video";
+      const saved = await failVideoAndRefundCredits(supabaseFetch, videoId, {
+        status: "failed",
+        pipeline_stage: "failed",
+        error_message: errorMsg,
+      });
+      if (!saved) return jsonResponse({ status: "processing", pipeline_stage: "submitting_omnihuman" });
+      return jsonResponse({ status: "failed", error_message: errorMsg });
+    }
+
+    const submitted = await submitWaveSpeedJob(WAVESPEED_API_KEY, "bytedance/omni-human-2.0", {
+      image: imageUrl,
+      audio: polled.outputUrl,
+    });
+    if (!submitted.ok) {
+      const errorMsg = wavespeedErrorMessage(submitted.body, submitted.status) || "Talking photo video submit failed";
+      const saved = await failVideoAndRefundCredits(supabaseFetch, videoId, {
+        status: "failed",
+        pipeline_stage: "failed",
+        error_message: errorMsg,
+      });
+      if (!saved) return jsonResponse({ status: "processing", pipeline_stage: "submitting_omnihuman" });
+      return jsonResponse({ status: "failed", error_message: errorMsg });
+    }
+
+    await supabaseFetch(
+      `/rest/v1/videos?id=eq.${encodeURIComponent(videoId)}&pipeline_stage=eq.submitting_omnihuman`,
+      {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          provider_job_id: submitted.jobId,
+          pipeline_stage: "generating_video",
+        }),
+      },
+    );
+    return jsonResponse({ status: "processing", pipeline_stage: "generating_video" });
+  }
+
+  if (video.pipeline_stage === "generating_video") {
+    return pollWaveSpeedOutput(videoId, video, "Talking photo");
+  }
+  if (video.pipeline_stage === "submitting_omnihuman") {
+    return jsonResponse({ status: "processing", pipeline_stage: "submitting_omnihuman" });
+  }
+
+  return jsonResponse({
+    status: "processing",
+    pipeline_stage: typeof video.pipeline_stage === "string" ? video.pipeline_stage : "generating_video",
+  });
+}
+
 async function handleWaveSpeedVideo(videoId: string, video: any) {
   if ((video?.type === "face_swap" || video?.type === "body_swap") && video?.voice_swap_enabled === true) {
     return handleVoiceSwap(videoId, video);
   }
 
-  const product = video?.type === "body_swap" ? "Body swap" : "Face swap";
+  const product =
+    video?.type === "body_swap" ? "Body swap"
+      : video?.type === "native_ugc" ? "Native UGC"
+        : video?.type === "talking_photo" ? "Talking photo"
+          : "Face swap";
 
   if (video.status !== "processing") {
     await refundSettledFailure(videoId, video);
@@ -776,6 +1038,10 @@ export async function GET(req: NextRequest) {
     // Product Ad changes provider from wavespeed to heygen between stages.
     if (video.type === "product_ad") {
       return handleProductAdVideo(videoId, video);
+    }
+
+    if (video.type === "talking_photo" && isUltraQuality(video.quality)) {
+      return handleTalkingPhotoUltra(videoId, video);
     }
 
     // Video Translate polls /v3/video-translations/{id}, not /v3/videos/{id}.

@@ -212,16 +212,16 @@ test("product ad keeps the composite image even after the provider switches to H
         provider: "wavespeed",
         type: "product_ad",
         duration_seconds: 30,
-        estimated_cost_usd: 1.626,
-        credits_charged: 163,
+        estimated_cost_usd: 1.5396,
+        credits_charged: 154,
       },
       {
         user_id: "user-1",
         provider: "heygen",
         type: "product_ad",
         duration_seconds: 30,
-        estimated_cost_usd: 1.626,
-        credits_charged: 163,
+        estimated_cost_usd: 1.5396,
+        credits_charged: 154,
       },
       {
         user_id: "user-1",
@@ -242,15 +242,15 @@ test("product ad keeps the composite image even after the provider switches to H
 
   const productAd = result.by_provider.find((row) => row.provider === "product_ad");
   assert.equal(productAd?.videos_count, 2);
-  assert.equal(productAd?.credits_charged, 326);
-  assert.equal(productAd?.cost_usd, 3.252);
+  assert.equal(productAd?.credits_charged, 308);
+  assert.equal(productAd?.cost_usd, 3.0792);
   assert.equal(
     productAd?.label,
-    "Product Ad (google/nano-banana-pro/edit · US$ 0.126/imagem + HeyGen Avatar 6 Turbo 1080p · US$ 0.05/s · 13 créditos fixos + 5 créditos/s)",
+    "Product Ad (google/nano-banana-3/edit · US$ 0.036/imagem + US$ 0.0018/ref · 4 créditos + HeyGen Avatar 6 Turbo 1080p · US$ 0.05/s · 5 créditos/s)",
   );
   assert.equal(result.by_provider.find((row) => row.provider === "heygen")?.cost_usd, 0.4);
   assert.equal(result.by_provider.find((row) => row.provider === "wavespeed"), undefined);
-  assert.equal(result.by_user[0].providers.product_ad.credits_charged, 326);
+  assert.equal(result.by_user[0].providers.product_ad.credits_charged, 308);
 
   assert.deepEqual(
     resolveVideoCost({
@@ -270,9 +270,60 @@ test("product ad keeps the composite image even after the provider switches to H
       type: "product_ad",
       duration_seconds: null,
       estimated_cost_usd: null,
-      credits_charged: 163,
+      credits_charged: 154,
     }),
-    { provider: "product_ad", seconds: 0, costUsd: 1.63 },
+    { provider: "product_ad", seconds: 0, costUsd: 1.54 },
+  );
+});
+
+test("ultra tiers and native UGC keep their own API rates", () => {
+  assert.equal(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "wavespeed",
+      type: "product_ad",
+      duration_seconds: 30,
+      estimated_cost_usd: null,
+      credits_charged: 0,
+      quality: "ultra",
+    }).provider,
+    "product_ad_ultra",
+  );
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "wavespeed",
+      type: "native_ugc",
+      duration_seconds: 10,
+      estimated_cost_usd: null,
+      credits_charged: 80,
+      quality: "ultra",
+    }),
+    { provider: "native_ugc", seconds: 10, costUsd: 0.8 },
+  );
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "wavespeed",
+      type: "body_swap",
+      duration_seconds: 10,
+      estimated_cost_usd: null,
+      credits_charged: 160,
+      quality: "ultra",
+    }),
+    { provider: "body_swap_ultra", seconds: 10, costUsd: 1.6 },
+  );
+  assert.deepEqual(
+    resolveVideoCost({
+      user_id: "user-1",
+      provider: "wavespeed",
+      type: "talking_photo",
+      duration_seconds: 8,
+      estimated_cost_usd: null,
+      credits_charged: 80,
+      quality: "ultra",
+    }),
+    { provider: "talking_photo_ultra", seconds: 8, costUsd: 0.8 },
   );
 });
 

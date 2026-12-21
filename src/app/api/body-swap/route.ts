@@ -7,8 +7,11 @@ import {
   bodySwapWithVoiceCostUsd,
   bodySwapWithVoiceCredits,
   insufficientCreditsPayload,
+  museVideoBilledSeconds,
 } from "../../../lib/credits";
+import { parseGenerationQuality } from "../../../lib/generation-quality";
 import { isVoiceChangerVoiceId } from "../../../lib/voice-changer-voices";
+import { submitWaveSpeedJob, wavespeedErrorMessage } from "../../../lib/wavespeed";
 
 /*
   Body Swap — troca o personagem de um vídeo via WaveSpeedAI
@@ -48,7 +51,8 @@ const SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim(
 
 const BUCKET = "creafy-uploads";
 const SIGNED_READ_TTL_SECONDS = 3600;
-const WAVESPEED_BODY_SWAP_URL = "https://api.wavespeed.ai/api/v3/wavespeed-ai/flash-swap";
+const BODY_SWAP_ULTRA_PROMPT =
+  "Replace the person in @Video1 with the person from @Image1. Keep the original motion, camera, timing, and scene. Photorealistic.";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "https://app.creafy.ai",
@@ -128,11 +132,6 @@ async function createSignedReadUrl(path: string): Promise<string | null> {
   return resolveStorageUrl(relative);
 }
 
-function readPredictionId(body: any): string {
-  const id = body?.data?.id ?? body?.id;
-  return typeof id === "string" ? id.trim() : "";
-}
-
 function readCharacterImagePath(body: any): unknown {
   if (typeof body?.character_image_path === "string" && body.character_image_path) {
     return body.character_image_path;
@@ -208,13 +207,20 @@ export async function POST(req: NextRequest) {
       return jsonResponse({ error: "Invalid file path" }, 403);
     }
 
+    const parsedQuality = parseGenerationQuality(body?.quality, body?.tier);
+    if (parsedQuality.error) return jsonResponse({ error: parsedQuality.error }, 400);
+    const quality = parsedQuality.quality;
+
     const voiceSwapFlag = body?.voice_swap_enabled;
     if (voiceSwapFlag !== undefined && voiceSwapFlag !== null && typeof voiceSwapFlag !== "boolean") {
       return jsonResponse({ error: "voice_swap_enabled must be a boolean" }, 400);
     }
     const voiceSwapEnabled = voiceSwapFlag === true;
+    if (quality === "ultra" && voiceSwapEnabled) {
+      return jsonResponse({ error: "voice_swap_enabled is not available for Ultra Realism Body Swap" }, 400);
+    }
 
-    const durationError = bodySwapDurationError(durationSeconds);
+    const durationError = bodySwapDurationError(durationSeconds, quality);
     if (durationError) {
       return jsonResponse({ error: durationError }, 400);
     }
@@ -257,12 +263,16 @@ export async function POST(req: NextRequest) {
       return jsonResponse({ error: "Could not read uploaded files" }, 500);
     }
 
-    const creditsRequired = voiceSwapEnabled
-      ? bodySwapWithVoiceCredits(durationSeconds)
-      : bodySwapCredits(durationSeconds);
-    const estimatedCostUsd = voiceSwapEnabled
-      ? bodySwapWithVoiceCostUsd(durationSeconds)
-      : bodySwapCostUsd(durationSeconds);
+    const creditsRequired = quality === "ultra"
+      ? bodySwapCredits(durationSeconds, "ultra")
+      : voiceSwapEnabled
+        ? bodySwapWithVoiceCredits(durationSeconds)
+        : bodySwapCredits(durationSeconds);
+    const estimatedCostUsd = quality === "ultra"
+      ? bodySwapCostUsd(durationSeconds, "ultra")
+      : voiceSwapEnabled
+        ? bodySwapWithVoiceCostUsd(durationSeconds)
+        : bodySwapCostUsd(durationSeconds);
     const deducted = await deductCredits(supabaseFetch, userId, creditsRequired);
     if (!deducted) return jsonResponse({ error: "Server error" }, 500);
     if (!deducted.success) {
@@ -274,27 +284,21 @@ export async function POST(req: NextRequest) {
     chargedUserId = userId;
     chargedAmount = creditsRequired;
 
-    const wavespeedBody = {
-      video: signedVideoUrl,
-      image: signedImageUrl,
-      resolution: "720p",
-    };
+    const submitted = quality === "ultra"
+      ? await submitWaveSpeedJob(WAVESPEED_API_KEY, "meta/muse-video-2/video-edit", {
+          video: signedVideoUrl,
+          prompt: BODY_SWAP_ULTRA_PROMPT,
+          reference_images: [signedImageUrl],
+        })
+      : await submitWaveSpeedJob(WAVESPEED_API_KEY, "wavespeed-ai/flash-swap", {
+          video: signedVideoUrl,
+          image: signedImageUrl,
+          resolution: "720p",
+        });
+    const providerJobId = submitted.jobId;
 
-    const wavespeedRes = await fetch(WAVESPEED_BODY_SWAP_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${WAVESPEED_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(wavespeedBody),
-    });
-    const wavespeedData = await wavespeedRes.json().catch(() => null);
-    const providerJobId = readPredictionId(wavespeedData);
-
-    if (!wavespeedRes.ok || !providerJobId) {
-      const wavespeedError =
-        wavespeedData?.message || wavespeedData?.error || wavespeedData?.data?.error || wavespeedRes.status;
-      console.error("WaveSpeed body swap failed:", wavespeedError);
+    if (!submitted.ok || !providerJobId) {
+      console.error("WaveSpeed body swap failed:", wavespeedErrorMessage(submitted.body, submitted.status));
       await releaseCharge();
       return jsonResponse({ error: "Video generation failed. Please try again." }, 502);
     }
@@ -316,11 +320,12 @@ export async function POST(req: NextRequest) {
         provider_job_id: providerJobId,
         source_video_path: sourceVideoPath,
         face_image_path: characterImagePath,
-        duration_seconds: Math.ceil(durationSeconds),
+        duration_seconds: quality === "ultra" ? museVideoBilledSeconds(durationSeconds) : Math.ceil(durationSeconds),
         ...(voiceSwapEnabled ? { voice_swap_enabled: true, target_voice_id: targetVoiceId } : {}),
         credits_charged: creditsRequired,
         credits_refunded: false,
         estimated_cost_usd: estimatedCostUsd,
+        quality,
       }),
     });
 
@@ -350,6 +355,7 @@ export async function POST(req: NextRequest) {
     return jsonResponse({
       video_id: videoId,
       status: "processing",
+      quality,
       credits_charged: creditsRequired,
       credits_remaining: deducted.credits_remaining ?? 0,
       credits_limit: deducted.credits_limit ?? 0,

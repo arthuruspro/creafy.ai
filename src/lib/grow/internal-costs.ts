@@ -1,9 +1,15 @@
 import {
   BODY_SWAP_CREDITS_PER_SECOND,
+  MUSE_VIDEO_USD_PER_SECOND,
+  PRODUCT_AD_COMPOSITE_USD,
+  TALKING_PHOTO_USD_PER_SECOND,
   bodySwapCostUsd,
   bodySwapWithVoiceCostUsd,
   faceSwapWithVoiceCostUsd,
+  nativeUgcCostUsd,
+  talkingPhotoCostUsd,
 } from "../credits";
+import { isUltraQuality } from "../generation-quality";
 
 export type VideoCostInput = {
   user_id: string | null;
@@ -13,6 +19,7 @@ export type VideoCostInput = {
   estimated_cost_usd: number | string | null;
   credits_charged?: number | string | null;
   voice_swap_enabled?: boolean | null;
+  quality?: string | null;
 };
 
 export type PaymentCostInput = {
@@ -51,8 +58,8 @@ export type InternalCostProvider = {
 };
 
 // Keep these equal to PRODUCT_AD_COMPOSITE_USD and TALKING_PHOTO_USD_PER_SECOND in src/lib/credits.ts.
-const PRODUCT_AD_IMAGE_USD = 0.126;
-const PRODUCT_AD_USD_PER_SECOND = 0.05;
+const PRODUCT_AD_IMAGE_USD = PRODUCT_AD_COMPOSITE_USD;
+const PRODUCT_AD_USD_PER_SECOND = TALKING_PHOTO_USD_PER_SECOND;
 // Keep this equal to VIDEO_TRANSLATE_USD_PER_SECOND in src/lib/credits.ts.
 const VIDEO_TRANSLATE_USD_PER_SECOND = 0.025;
 
@@ -61,9 +68,15 @@ const LABELS: Record<string, string> = {
     "Face Swap (WaveSpeedAI · US$ 0.01/s · 1 cr/s; optional Voice Changer elevenlabs/voice-changer US$ 0.004/s + LatentSync US$ 0.01/s, min 3s, total US$ 0.024/s, max 5 min)",
   body_swap:
     "Body Swap (wavespeed-ai/flash-swap, 720p · US$ 0.04/s, min 3s · 12 créditos/s; optional Voice Changer US$ 0.004/s + LatentSync US$ 0.01/s, min 3s, total US$ 0.054/s)",
-  product_ad: "Product Ad (google/nano-banana-pro/edit · US$ 0.126/imagem + HeyGen Avatar 6 Turbo 1080p · US$ 0.05/s · 13 créditos fixos + 5 créditos/s)",
+  body_swap_ultra:
+    "Body Swap Ultra (meta/muse-video-2/video-edit · US$ 0.16/s · 16 créditos/s · 4–30s)",
+  product_ad: "Product Ad (google/nano-banana-3/edit · US$ 0.036/imagem + US$ 0.0018/ref · 4 créditos + HeyGen Avatar 6 Turbo 1080p · US$ 0.05/s · 5 créditos/s)",
+  product_ad_ultra:
+    "Product Ad Ultra (google/nano-banana-3/edit · US$ 0.036/imagem + US$ 0.0018/ref · 4 créditos + meta/muse-video-2 · US$ 0.08/s · 8 créditos/s)",
+  native_ugc: "Native AI UGC (meta/muse-video-2/reference-to-video · US$ 0.08/s · 8 créditos/s · 4–30s)",
   video_translate: "Video Translator (HeyGen Video Translate v3 precision, lip-sync, 187 idiomas · US$ 0.025/s · 2,5 créditos/s)",
   heygen: "Talking Photo (HeyGen · US$ 0.05/s · 5 cr/s)",
+  talking_photo_ultra: "Talking Photo Ultra (bytedance/omni-human-2.0 · US$ 0.10/s · 10 créditos/s · min 4s; TTS elevenlabs/eleven-v4-turbo US$ 0.04/1k chars)",
   elevenlabs: "ElevenLabs",
   fal: "fal.ai",
 };
@@ -94,11 +107,21 @@ export function canonicalProvider(provider: string | null | undefined, type: str
   if (kind === "video_translate") return "video_translate";
   // Body swap is billed on WaveSpeed flash-swap at US$ 0.04/s, so it stays its own row.
   if (kind === "body_swap") return "body_swap";
+  if (kind === "native_ugc") return "native_ugc";
   if (name === "wavespeed" || kind === "face_swap") return "wavespeed";
   if (name === "elevenlabs" || name === "eleven_labs") return "elevenlabs";
   if (name === "fal" || name === "fal.ai" || name === "falai") return "fal";
   if (name === "heygen" || kind === "talking_photo") return "heygen";
   return name || kind || "other";
+}
+
+export function canonicalProviderForRow(row: Pick<VideoCostInput, "provider" | "type" | "quality">): string {
+  const base = canonicalProvider(row.provider, row.type);
+  if (!isUltraQuality(row.quality)) return base;
+  if (base === "product_ad") return "product_ad_ultra";
+  if (base === "body_swap") return "body_swap_ultra";
+  if (base === "heygen" || text(row.type) === "talking_photo") return "talking_photo_ultra";
+  return base;
 }
 
 export function providerLabel(provider: string): string {
@@ -119,7 +142,7 @@ export function creditsCharged(row: Pick<VideoCostInput, "credits_charged">): nu
 }
 
 export function resolveVideoCost(row: VideoCostInput): { provider: string; seconds: number; costUsd: number } {
-  const provider = canonicalProvider(row.provider, row.type);
+  const provider = canonicalProviderForRow(row);
   const duration = num(row.duration_seconds);
   const hasDuration = row.duration_seconds !== null && row.duration_seconds !== undefined && row.duration_seconds !== "" && duration > 0;
   const stored = storedUsd(row.estimated_cost_usd);
@@ -129,21 +152,38 @@ export function resolveVideoCost(row: VideoCostInput): { provider: string; secon
 
   // The saved cost is US$ 0.126 plus US$ 0.05 per estimated second. A stage-2 row
   // has provider heygen, but that must not drop the composite image from the total.
-  if (provider === "product_ad") {
+  if (provider === "product_ad" || provider === "product_ad_ultra") {
     if (stored !== null) {
       return { provider, seconds: hasDuration ? duration : 0, costUsd: stored };
     }
+    const videoUsd = provider === "product_ad_ultra" ? MUSE_VIDEO_USD_PER_SECOND : PRODUCT_AD_USD_PER_SECOND;
     if (hasDuration) {
       return {
         provider,
         seconds: duration,
-        costUsd: Number((PRODUCT_AD_IMAGE_USD + duration * PRODUCT_AD_USD_PER_SECOND).toFixed(4)),
+        costUsd: Number((PRODUCT_AD_IMAGE_USD + duration * videoUsd).toFixed(4)),
       };
     }
     if (credits > 0) {
       return { provider, seconds: 0, costUsd: Number((credits * 0.01).toFixed(4)) };
     }
     return { provider, seconds: 0, costUsd: PRODUCT_AD_IMAGE_USD };
+  }
+
+  if (provider === "native_ugc" && (stored !== null || hasDuration)) {
+    return {
+      provider,
+      seconds: hasDuration ? duration : 0,
+      costUsd: stored !== null ? stored : nativeUgcCostUsd(duration),
+    };
+  }
+
+  if (provider === "talking_photo_ultra" && (stored !== null || hasDuration)) {
+    return {
+      provider,
+      seconds: hasDuration ? duration : 0,
+      costUsd: stored !== null ? stored : talkingPhotoCostUsd(duration, "ultra"),
+    };
   }
 
   // HeyGen Video Translate v3 precision bills US$ 0.025/s. A saved estimate wins;
@@ -159,13 +199,15 @@ export function resolveVideoCost(row: VideoCostInput): { provider: string; secon
   // Flash Swap 720p bills US$ 0.04/s, rounded up, minimum 3 seconds. A saved estimate wins.
   // With voice, the unsaved fallback is body + voice changer + LatentSync (min 3s).
   // Never the Face Swap US$ 0.01/s rate, and never credits × US$ 0.01.
-  if (provider === "body_swap" && (stored !== null || hasDuration)) {
+  if ((provider === "body_swap" || provider === "body_swap_ultra") && (stored !== null || hasDuration)) {
     const costUsd =
       stored !== null
         ? stored
-        : row.voice_swap_enabled === true
-          ? bodySwapWithVoiceCostUsd(duration)
-          : bodySwapCostUsd(duration);
+        : provider === "body_swap_ultra"
+          ? bodySwapCostUsd(duration, "ultra")
+          : row.voice_swap_enabled === true
+            ? bodySwapWithVoiceCostUsd(duration)
+            : bodySwapCostUsd(duration);
     return {
       provider,
       seconds: hasDuration ? duration : 0,

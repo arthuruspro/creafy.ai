@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 
   POST /api/upload-url
   Authorization: Bearer <supabase_jwt>
-  Body: { kind: "video" | "face_image" | "character_image" | "person_image" | "product_image", contentType, fileSize, filename? }
+  Body: { kind: "video" | "face_image" | "character_image" | "person_image" | "product_image" | "audio", contentType, fileSize, filename? }
 
   Retorna { path, signedUrl, token }. O browser envia o arquivo com PUT no signedUrl.
 
@@ -18,6 +18,7 @@ const SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim(
 const BUCKET = "creafy-uploads";
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
 
 const VIDEO_EXTENSIONS: Record<string, string> = {
   "video/mp4": "mp4",
@@ -29,6 +30,16 @@ const IMAGE_EXTENSIONS: Record<string, string> = {
   "image/jpeg": "jpg",
   "image/png": "png",
   "image/webp": "webp",
+};
+
+const AUDIO_EXTENSIONS: Record<string, string> = {
+  "audio/mpeg": "mp3",
+  "audio/mp3": "mp3",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/mp4": "m4a",
+  "audio/x-m4a": "m4a",
+  "audio/ogg": "ogg",
 };
 
 const CORS_HEADERS = {
@@ -115,10 +126,11 @@ export async function POST(req: NextRequest) {
       kind !== "face_image" &&
       kind !== "character_image" &&
       kind !== "person_image" &&
-      kind !== "product_image"
+      kind !== "product_image" &&
+      kind !== "audio"
     ) {
       return jsonResponse(
-        { error: "kind must be video, face_image, character_image, person_image, or product_image" },
+        { error: "kind must be video, face_image, character_image, person_image, product_image, or audio" },
         400,
       );
     }
@@ -130,14 +142,19 @@ export async function POST(req: NextRequest) {
     }
 
     const isVideo = kind === "video";
-    const extension = isVideo ? VIDEO_EXTENSIONS[contentType] : IMAGE_EXTENSIONS[contentType];
+    const isAudio = kind === "audio";
+    const extension = isVideo
+      ? VIDEO_EXTENSIONS[contentType]
+      : isAudio
+        ? AUDIO_EXTENSIONS[contentType]
+        : IMAGE_EXTENSIONS[contentType];
     if (!extension) {
       return jsonResponse({ error: "Unsupported content type" }, 400);
     }
 
-    const maxBytes = isVideo ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
+    const maxBytes = isVideo ? MAX_VIDEO_BYTES : isAudio ? MAX_AUDIO_BYTES : MAX_IMAGE_BYTES;
     if (fileSize > maxBytes) {
-      const limitLabel = isVideo ? "100 MB" : "10 MB";
+      const limitLabel = isVideo ? "100 MB" : isAudio ? "20 MB" : "10 MB";
       return jsonResponse({ error: `File must be ${limitLabel} or smaller` }, 400);
     }
 

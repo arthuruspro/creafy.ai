@@ -69,9 +69,15 @@ describe("POST /api/upload-url", { concurrency: 1 }, () => {
 
   test("rejects an unknown kind, a video type, and a file over 10 MB", async () => {
     mockUpload();
-    const unknown = await POST(post({ kind: "audio", contentType: "image/png", fileSize: 100 }));
+    const unknown = await POST(post({ kind: "document", contentType: "image/png", fileSize: 100 }));
     assert.equal(unknown.status, 400);
     assert.match((await unknown.json()).error, /person_image/);
+
+    mockUpload();
+    const audio = await POST(post({ kind: "audio", contentType: "audio/mpeg", fileSize: 1000 }));
+    const audioBody = await audio.json();
+    assert.equal(audio.status, 200);
+    assert.match(audioBody.path, /^user-1\/audio-[0-9a-f-]+\.mp3$/);
 
     const videoType = await POST(post({ kind: "product_image", contentType: "video/mp4", fileSize: 100 }));
     assert.equal(videoType.status, 400);
