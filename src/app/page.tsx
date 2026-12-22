@@ -328,65 +328,84 @@ export default function HomePage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F6F6F8] flex flex-col items-center md:justify-center px-14 py-8 md:py-4">
-      {/* Logo */}
-      <div className="flex items-center gap-2 mb-8 md:mb-4">
-        <span className="w-9 h-9 bg-[#1a1a1a] rounded-lg flex items-center justify-center text-white text-[20px] font-extrabold">
-          C
-        </span>
-        <span className="text-[22px] font-extrabold text-[#1a1a1a] tracking-tight">
-          creafy<span className="text-[#9A9AA8]">.ai</span>
-        </span>
+    <div className="min-h-screen bg-[#F6F6F8] flex flex-col">
+      <div className="flex-1 flex flex-col items-center md:justify-center px-14 py-8 md:py-4">
+        {/* Logo */}
+        <div className="flex items-center gap-2 mb-8 md:mb-4">
+          <span className="w-9 h-9 bg-[#1a1a1a] rounded-lg flex items-center justify-center text-white text-[20px] font-extrabold">
+            C
+          </span>
+          <span className="text-[22px] font-extrabold text-[#1a1a1a] tracking-tight">
+            creafy<span className="text-[#9A9AA8]">.ai</span>
+          </span>
+        </div>
+
+        {/* Upload areas */}
+        <div className="w-full max-w-[400px] md:max-w-[360px] flex flex-col gap-4 md:gap-3">
+          {/* Image upload */}
+          <UploadZone
+            title="Character Image"
+            label="Upload image"
+            accept="image/*"
+            icon={<ProfileIcon />}
+            file={imageFile}
+            preview={imagePreview}
+            onFile={handleImageFile}
+            onClear={clearImage}
+            aspectClass="aspect-[4/3] md:aspect-[2/1]"
+          />
+
+          {/* Video upload */}
+          <UploadZone
+            title="Reference Video"
+            label="Upload video"
+            accept="video/*"
+            icon={<PlayIcon />}
+            file={videoFile}
+            preview={videoPreview}
+            onFile={handleVideoFile}
+            onClear={clearVideo}
+            aspectClass="aspect-[16/9] md:aspect-[3/1]"
+          />
+
+          {/* Generate button — progress steps appear INSIDE */}
+          <button
+            className="btn-dark w-full text-[16px] disabled:opacity-60"
+            disabled={loading || !imageFile || !videoFile}
+            onClick={handleGenerate}
+          >
+            {loading && currentStep >= 0 && currentStep < STEPS.length ? (
+              <ButtonProgress
+                key={currentStep}
+                label={STEPS[currentStep]}
+                onDone={advanceStep}
+              />
+            ) : (
+              <span className="flex items-center gap-2">
+                <span className="text-[18px]">✦</span>
+                GENERATE
+              </span>
+            )}
+          </button>
+        </div>
       </div>
 
-      {/* Upload areas */}
-      <div className="w-full max-w-[400px] md:max-w-[360px] flex flex-col gap-4 md:gap-3">
-        {/* Image upload */}
-        <UploadZone
-          title="Character Image"
-          label="Upload image"
-          accept="image/*"
-          icon={<ProfileIcon />}
-          file={imageFile}
-          preview={imagePreview}
-          onFile={handleImageFile}
-          onClear={clearImage}
-          aspectClass="aspect-[4/3] md:aspect-[2/1]"
-        />
-
-        {/* Video upload */}
-        <UploadZone
-          title="Reference Video"
-          label="Upload video"
-          accept="video/*"
-          icon={<PlayIcon />}
-          file={videoFile}
-          preview={videoPreview}
-          onFile={handleVideoFile}
-          onClear={clearVideo}
-          aspectClass="aspect-[16/9] md:aspect-[3/1]"
-        />
-
-        {/* Generate button — progress steps appear INSIDE */}
-        <button
-          className="btn-dark w-full text-[16px] disabled:opacity-60"
-          disabled={loading || !imageFile || !videoFile}
-          onClick={handleGenerate}
-        >
-          {loading && currentStep >= 0 && currentStep < STEPS.length ? (
-            <ButtonProgress
-              key={currentStep}
-              label={STEPS[currentStep]}
-              onDone={advanceStep}
-            />
-          ) : (
-            <span className="flex items-center gap-2">
-              <span className="text-[18px]">✦</span>
-              GENERATE
-            </span>
-          )}
-        </button>
-      </div>
+      <footer className="w-full py-4 px-6">
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[12px] text-[#888]">
+          <a
+            href="mailto:support@creafy.ai"
+            className="hover:text-[#1a1a1a] transition-colors no-underline"
+          >
+            support@creafy.ai
+          </a>
+          <a href="/terms" className="hover:text-[#1a1a1a] transition-colors no-underline">
+            Terms
+          </a>
+          <a href="/privacy-policy" className="hover:text-[#1a1a1a] transition-colors no-underline">
+            Privacy
+          </a>
+        </div>
+      </footer>
 
       {/* Result popup */}
       {showPopup && <ResultPopup imagePreview={imagePreview} />}
