@@ -398,6 +398,8 @@ export default function PricingPage() {
                     <li key={item}>
                       {item === "Privacy" ? (
                         <a href="/privacy-policy" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">{item}</a>
+                      ) : item === "Terms" ? (
+                        <a href="/terms" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">{item}</a>
                       ) : (
                         <span className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer">{item}</span>
                       )}
@@ -410,7 +412,7 @@ export default function PricingPage() {
           <div className="mt-10 pt-6 border-t border-[#ddd] flex flex-col md:flex-row md:items-center md:justify-between gap-3">
             <p className="text-[12px] text-[#999]">&copy; 2026 Creafy.ai. All rights reserved.</p>
             <div className="flex items-center gap-4">
-              <span className="text-[12px] text-[#999] hover:text-[#1a1a1a] transition-colors cursor-pointer">support@creafy.ai</span>
+              <a href="mailto:support@creafy.ai" className="text-[12px] text-[#999] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">support@creafy.ai</a>
             </div>
           </div>
         </div>
