@@ -108,12 +108,12 @@ function Hero() {
         {/* CTA */}
         <PricingLink className="inline-flex items-center gap-2 btn-dark text-[16px] px-10 py-4 w-full max-w-[340px] md:w-auto md:max-w-none">
           <SparkleIcon className="w-4 h-4" />
-          Create your first ad for $29/mo
+          Create your first ad now
         </PricingLink>
       </div>
 
       {/* Video Carousel (horizontal scroll on mobile, 4 videos) */}
-      <div className="mt-10 overflow-x-auto scrollbar-hide">
+      <div id="examples" className="mt-10 overflow-x-auto scrollbar-hide scroll-mt-8">
         <div className="flex gap-3 px-4 md:justify-center md:px-0 w-max md:w-full md:max-w-3xl md:mx-auto">
           {[
             { src: "/dp1.mp4", poster: "/dp1-poster.jpg" },
@@ -135,7 +135,7 @@ function Hero() {
 
 function BetterVideoAds() {
   return (
-    <section className="py-20 bg-white">
+    <section id="features" className="py-20 bg-white scroll-mt-8">
       <div className="container-main text-center">
         <h2 className="text-[32px] md:text-[44px] lg:text-[52px] font-extrabold text-[#1a1a1a] leading-[1.1] mb-5 tracking-tight">
           The fastest way to create{" "}
@@ -199,7 +199,7 @@ function AIActors() {
         </p>
         <PricingLink className="inline-flex items-center gap-2 btn-dark px-8 py-3.5 mb-14">
           <SparkleIcon className="w-4 h-4" />
-          Create your first ad for $29/mo
+          Create your first ad now
         </PricingLink>
 
         {/* Actors Showcase */}
@@ -233,7 +233,7 @@ function ProductInHand() {
             </p>
             <PricingLink className="inline-flex items-center gap-2 btn-dark px-8 py-3.5">
               <SparkleIcon className="w-4 h-4" />
-              Create your first ad for $29/mo
+              Create your first ad now
             </PricingLink>
           </div>
 
@@ -276,41 +276,43 @@ function Footer() {
             <div>
               <h4 className="text-[13px] font-semibold text-[#1a1a1a] mb-3">Product</h4>
               <ul className="space-y-2">
-                {["Features", "Pricing", "Examples", "Languages"].map((item) => (
-                  <li key={item}>
-                    {item === "Pricing" ? (
-                      <PricingLink className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">{item}</PricingLink>
-                    ) : (
-                      <span className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer">{item}</span>
-                    )}
-                  </li>
-                ))}
+                <li>
+                  <a href="#features" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Features</a>
+                </li>
+                <li>
+                  <PricingLink className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Pricing</PricingLink>
+                </li>
+                <li>
+                  <a href="#examples" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Examples</a>
+                </li>
+                <li>
+                  <a href="/demo" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Demo</a>
+                </li>
               </ul>
             </div>
             <div>
               <h4 className="text-[13px] font-semibold text-[#1a1a1a] mb-3">Company</h4>
               <ul className="space-y-2">
-                {["About", "Blog", "Contact", "Careers"].map((item) => (
-                  <li key={item}>
-                    <span className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer">{item}</span>
-                  </li>
-                ))}
+                <li>
+                  <a href="#about" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">About</a>
+                </li>
+                <li>
+                  <a href="mailto:support@creafy.ai" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Contact</a>
+                </li>
               </ul>
             </div>
             <div>
               <h4 className="text-[13px] font-semibold text-[#1a1a1a] mb-3">Legal</h4>
               <ul className="space-y-2">
-                {["Privacy", "Terms", "Refund Policy"].map((item) => (
-                  <li key={item}>
-                    {item === "Privacy" ? (
-                      <a href="/privacy-policy" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">{item}</a>
-                    ) : item === "Terms" ? (
-                      <a href="/terms" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">{item}</a>
-                    ) : (
-                      <span className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer">{item}</span>
-                    )}
-                  </li>
-                ))}
+                <li>
+                  <a href="/privacy-policy" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Privacy</a>
+                </li>
+                <li>
+                  <a href="/terms" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Terms</a>
+                </li>
+                <li>
+                  <a href="/terms#refunds" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Refund Policy</a>
+                </li>
               </ul>
             </div>
           </div>
@@ -354,7 +356,7 @@ export default function Home() {
       <BetterVideoAds />
       <ProductInHand />
       {/* Trusted by brands */}
-      <section className="py-16 bg-white">
+      <section id="about" className="py-16 bg-white scroll-mt-8">
         <div className="container-main text-center">
           <h2 className="text-[26px] md:text-[36px] font-bold text-[#1a1a1a] mb-8">
             Trusted by 300+ brands making <span className="text-[#5C7DEE]">$100M+</span> in sales

@@ -116,7 +116,7 @@ export default function TermsOfServicePage() {
             access would violate these Terms or applicable law.
           </p>
 
-          <h2 className="mt-10 text-[22px] font-bold text-[#1a1a1a] tracking-tight">
+          <h2 id="refunds" className="mt-10 text-[22px] font-bold text-[#1a1a1a] tracking-tight scroll-mt-8">
             Subscriptions, Credits, and Billing
           </h2>
           <p className="mt-3 text-[16px] leading-relaxed text-[#444]">

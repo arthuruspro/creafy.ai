@@ -370,41 +370,43 @@ export default function PricingPage() {
               <div>
                 <h4 className="text-[13px] font-semibold text-[#1a1a1a] mb-3">Product</h4>
                 <ul className="space-y-2">
-                  {["Features", "Pricing", "Examples", "Languages"].map((item) => (
-                    <li key={item}>
-                      {item === "Pricing" ? (
-                        <a href="/pricing" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">{item}</a>
-                      ) : (
-                        <span className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer">{item}</span>
-                      )}
-                    </li>
-                  ))}
+                  <li>
+                    <a href="/#features" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Features</a>
+                  </li>
+                  <li>
+                    <a href="/pricing" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Pricing</a>
+                  </li>
+                  <li>
+                    <a href="/#examples" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Examples</a>
+                  </li>
+                  <li>
+                    <a href="/demo" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Demo</a>
+                  </li>
                 </ul>
               </div>
               <div>
                 <h4 className="text-[13px] font-semibold text-[#1a1a1a] mb-3">Company</h4>
                 <ul className="space-y-2">
-                  {["About", "Blog", "Contact", "Careers"].map((item) => (
-                    <li key={item}>
-                      <span className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer">{item}</span>
-                    </li>
-                  ))}
+                  <li>
+                    <a href="/#about" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">About</a>
+                  </li>
+                  <li>
+                    <a href="mailto:support@creafy.ai" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Contact</a>
+                  </li>
                 </ul>
               </div>
               <div>
                 <h4 className="text-[13px] font-semibold text-[#1a1a1a] mb-3">Legal</h4>
                 <ul className="space-y-2">
-                  {["Privacy", "Terms", "Refund Policy"].map((item) => (
-                    <li key={item}>
-                      {item === "Privacy" ? (
-                        <a href="/privacy-policy" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">{item}</a>
-                      ) : item === "Terms" ? (
-                        <a href="/terms" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">{item}</a>
-                      ) : (
-                        <span className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer">{item}</span>
-                      )}
-                    </li>
-                  ))}
+                  <li>
+                    <a href="/privacy-policy" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Privacy</a>
+                  </li>
+                  <li>
+                    <a href="/terms" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Terms</a>
+                  </li>
+                  <li>
+                    <a href="/terms#refunds" className="text-[13px] text-[#888] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">Refund Policy</a>
+                  </li>
                 </ul>
               </div>
             </div>
