@@ -196,7 +196,8 @@ export function buildPricingUrl(refTag: string, base = "https://creafy.ai/pricin
     }
   }
   const currentRef = sanitizeMetadataValue(new URLSearchParams(window.location.search).get("ref"));
-  params.set("ref", currentRef || sanitizeMetadataValue(refTag) || "home");
+  const nextRef = currentRef || sanitizeMetadataValue(refTag);
+  if (nextRef) params.set("ref", nextRef);
   const qs = params.toString();
   return qs ? `${base}?${qs}` : base;
 }

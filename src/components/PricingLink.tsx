@@ -6,7 +6,7 @@ import { buildPricingUrl } from "../lib/attribution";
 export default function PricingLink({
   className,
   children,
-  refTag = "old",
+  refTag = "",
 }: {
   className?: string;
   children: React.ReactNode;
