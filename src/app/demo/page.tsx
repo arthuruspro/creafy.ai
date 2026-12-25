@@ -404,6 +404,7 @@ export default function DemoPage() {
           <a href="/privacy-policy" className="hover:text-[#1a1a1a] transition-colors no-underline">
             Privacy
           </a>
+          <span className="text-[12px] text-[#888]">© 2026 Mini Ecom Ltda</span>
         </div>
       </footer>
 

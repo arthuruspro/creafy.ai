@@ -320,7 +320,7 @@ function Footer() {
 
         {/* Bottom */}
         <div className="mt-10 pt-6 border-t border-[#ddd] flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-          <p className="text-[12px] text-[#999]">&copy; 2026 Creafy.ai. All rights reserved.</p>
+          <p className="text-[12px] text-[#999]">&copy; 2026 Creafy.ai · Mini Ecom Ltda. All rights reserved.</p>
           <div className="flex items-center gap-4">
             <a href="mailto:support@creafy.ai" className="text-[12px] text-[#999] hover:text-[#1a1a1a] transition-colors cursor-pointer no-underline">support@creafy.ai</a>
           </div>

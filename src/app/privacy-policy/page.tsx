@@ -295,7 +295,7 @@ export default function PrivacyPolicyPage() {
 
       <footer className="py-8 bg-[#F5F5F7]">
         <div className="container-main flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-          <p className="text-[12px] text-[#666]">&copy; 2026 Creafy.ai. All rights reserved.</p>
+          <p className="text-[12px] text-[#666]">&copy; 2026 Creafy.ai · Mini Ecom Ltda. All rights reserved.</p>
           <a
             href={`mailto:${CONTACT_EMAIL}`}
             className="text-[12px] text-[#666] hover:text-[#1a1a1a] transition-colors no-underline"
