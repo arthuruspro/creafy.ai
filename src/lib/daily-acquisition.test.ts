@@ -7,6 +7,8 @@ import {
   computeAcquisitionMetrics,
   isValidAcquisitionDate,
   parseInsightSpend,
+  DAILY_ACQUISITION_CSV_HEADER,
+  formatDailyAcquisitionCsv,
   redactSecrets,
   resolveAcquisitionDate,
   round2,
@@ -101,6 +103,40 @@ test("row builder keeps renewals out of CAC and ROAS Day-0", () => {
   assert.equal(row.roas_day0, 1.16);
   assert.equal(row.renewals_revenue_usd, 237);
   assert.equal(row.new_subscriptions_revenue_usd, 58);
+});
+
+test("CSV serializer escapes commas/quotes and leaves null CAC/ROAS empty", () => {
+  const csv = formatDailyAcquisitionCsv([
+    {
+      date: "2026-12-25",
+      meta_spend_usd: 12.3,
+      new_subscriptions_count: 2,
+      new_subscriptions_revenue_usd: 58,
+      cac_usd: 6.15,
+      roas_day0: 1.85,
+      renewals_count: 1,
+      renewals_revenue_usd: 29,
+      meta_sync_status: "ok",
+      stripe_sync_status: "ok",
+    },
+    {
+      date: "2026-12-24",
+      meta_spend_usd: "0",
+      new_subscriptions_count: 0,
+      new_subscriptions_revenue_usd: 0,
+      cac_usd: null,
+      roas_day0: null,
+      renewals_count: 0,
+      renewals_revenue_usd: 0,
+      meta_sync_status: 'error: token, "expired"',
+      stripe_sync_status: "ok",
+    },
+  ]);
+
+  const lines = csv.trimEnd().split("\r\n");
+  assert.equal(lines[0], DAILY_ACQUISITION_CSV_HEADER);
+  assert.equal(lines[1], "2026-12-25,12.30,2,58.00,6.15,1.85,1,29.00,ok,ok");
+  assert.equal(lines[2], '2026-12-24,0.00,0,0.00,,,0,0.00,"error: token, ""expired""",ok');
 });
 
 test("token redaction strips access_token query values and Stripe secrets", () => {

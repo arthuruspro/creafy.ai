@@ -200,6 +200,65 @@ export function sumMetaSpend(byAccount: MetaSpendByAccount): number {
   return round2(total);
 }
 
+export const DAILY_ACQUISITION_CSV_HEADER =
+  "Data,Gasto Meta (USD),Novas Assinaturas,Receita Nova (USD),CAC (USD),ROAS Dia-0,Renovacoes (Qtd),Receita Renovacoes (USD),Status Meta,Status Stripe";
+
+export type DailyAcquisitionCsvRow = {
+  date?: unknown;
+  meta_spend_usd?: unknown;
+  new_subscriptions_count?: unknown;
+  new_subscriptions_revenue_usd?: unknown;
+  cac_usd?: unknown;
+  roas_day0?: unknown;
+  renewals_count?: unknown;
+  renewals_revenue_usd?: unknown;
+  meta_sync_status?: unknown;
+  stripe_sync_status?: unknown;
+};
+
+export function csvEscape(value: string): string {
+  if (/[",\r\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
+  return value;
+}
+
+function csvNumber(value: unknown, digits: number): string {
+  if (value == null || value === "") return "";
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return "";
+  return n.toFixed(digits);
+}
+
+function csvInteger(value: unknown): string {
+  const n = typeof value === "number" ? value : Number(value ?? 0);
+  if (!Number.isFinite(n)) return "0";
+  return String(Math.trunc(n));
+}
+
+function csvText(value: unknown): string {
+  return csvEscape(typeof value === "string" ? value : value == null ? "" : String(value));
+}
+
+export function formatDailyAcquisitionCsv(rows: DailyAcquisitionCsvRow[]): string {
+  const lines = [DAILY_ACQUISITION_CSV_HEADER];
+  for (const row of rows) {
+    lines.push(
+      [
+        csvText(typeof row.date === "string" ? row.date : ""),
+        csvNumber(row.meta_spend_usd, 2) || "0.00",
+        csvInteger(row.new_subscriptions_count),
+        csvNumber(row.new_subscriptions_revenue_usd, 2) || "0.00",
+        csvNumber(row.cac_usd, 2),
+        csvNumber(row.roas_day0, 2),
+        csvInteger(row.renewals_count),
+        csvNumber(row.renewals_revenue_usd, 2) || "0.00",
+        csvText(row.meta_sync_status),
+        csvText(row.stripe_sync_status),
+      ].join(","),
+    );
+  }
+  return `${lines.join("\r\n")}\r\n`;
+}
+
 export function buildDailyAcquisitionRow(input: {
   date: string;
   metaSpendUsd: number;
