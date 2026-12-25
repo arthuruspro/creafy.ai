@@ -1,8 +1,8 @@
 /*
   Sends one Meta Conversions API event to the configured pixel.
 
-  Pair (skipped when either value is missing):
-  - META_CAPI_PIXEL_ID + META_CAPI_TOKEN
+  Pair (skipped when the access token is missing):
+  - META_CAPI_PIXEL_ID (falls back to 1165725479572615) + META_CAPI_TOKEN
 
   Never log access tokens.
 */
@@ -34,7 +34,7 @@ function configuredPixels(): PixelCredentials[] {
   const pairs: { pixelId?: string; accessToken?: string; label: string }[] = [
     {
       label: "META_CAPI_PIXEL_ID",
-      pixelId: process.env.META_CAPI_PIXEL_ID,
+      pixelId: process.env.META_CAPI_PIXEL_ID || "1165725479572615",
       accessToken: process.env.META_CAPI_TOKEN,
     },
   ];

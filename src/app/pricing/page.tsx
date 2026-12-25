@@ -223,9 +223,14 @@ export default function PricingPage() {
     const fbp = attribution?.fbp;
     const fbc = attribution?.fbc;
 
-    // Browser pixel. Pro monthly keeps the original empty payload.
+    // Browser pixel. Deduped with the server CAPI event by the same eventID.
     if (typeof window !== "undefined" && (window as any).fbq) {
-      (window as any).fbq("track", "InitiateCheckout", {}, { eventID: eventId });
+      (window as any).fbq(
+        "track",
+        "InitiateCheckout",
+        { value: 29, currency: "USD" },
+        { eventID: eventId }
+      );
     }
 
     fetch("/api/initiate-checkout", {

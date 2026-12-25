@@ -75,7 +75,7 @@ export default function RootLayout({
           t.src=v;s=b.getElementsByTagName(e)[0];
           s.parentNode.insertBefore(t,s)}(window, document,'script',
           'https://connect.facebook.net/en_US/fbevents.js');
-          fbq('init', '2661842887675035');
+          fbq('init', '1165725479572615');
           fbq('track', 'PageView');
         `}</Script>
         <noscript>
@@ -83,7 +83,7 @@ export default function RootLayout({
             height="1"
             width="1"
             style={{ display: "none" }}
-            src="https://www.facebook.com/tr?id=2661842887675035&ev=PageView&noscript=1"
+            src="https://www.facebook.com/tr?id=1165725479572615&ev=PageView&noscript=1"
             alt=""
           />
         </noscript>
