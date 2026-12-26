@@ -7,6 +7,10 @@
     {
       "path": "/api/cron/reset-annual-credits",
       "schedule": "30 12 * * *"
+    },
+    {
+      "path": "/api/cron/daily-acquisition",
+      "schedule": "55 2 * * *"
     }
   ]
 }
